@@ -16,7 +16,7 @@ Enable the plugin in `nextflow.config`:
 
 ```groovy
 plugins {
-    id 'nf-gc@0.3.0'
+    id 'nf-gc@0.4.0'
 }
 ```
 
@@ -40,14 +40,16 @@ Both modes use the same concrete-Path detection and deletion model. On an exact 
 
 Routes that pass through operators are not interpreted by operator name. nf-gc uses runtime route closure when Nextflow exposes a safe proof; topic-backed, opaque, or otherwise unprovable demand remains conservative and may require the successful global flow seal.
 
-`nf-gc` requires Nextflow `26.04.0` or newer and is validated against Nextflow `26.04.6`.
+`nf-gc` requires Nextflow `26.04.0` or newer and is tested on Nextflow `26.04.0`, `26.04.9`, and `26.10.7`.
+
+Typed processes (`nextflow.enable.types`) use the same model. Nextflow 26.04 omits typed queue-input edges from its DAG, so on 26.04 a run with such an input keeps its candidate Paths until the successful global flow seal; on 26.10 typed intermediates are reclaimed at their concrete consumer boundaries.
 
 ## Usage
 
 Run a pipeline normally with the plugin configured, or select it from the command line:
 
 ```bash
-nextflow run main.nf -plugins nf-gc@0.3.0
+nextflow run main.nf -plugins nf-gc@0.4.0
 ```
 
 ### Publication and peak disk
@@ -73,7 +75,7 @@ Ownership or retention uncertainty means KEEP. Liveness uncertainty means WAIT a
 
 ## Validation
 
-The repository has deterministic semantic tests for both clocks, regression tests for ownership/publication/filesystem safety, and a pinned `nf-core/rnaseq 3.26.0` acceptance workload against Nextflow `26.04.6`. The acceptance matrix runs `process + link`, `artifact + link`, and `artifact + copy`, requires the same eventual reclaim set across policies, and verifies that artifact mode retains a real mid-run timing advantage without damaging published results.
+The repository has deterministic semantic tests for both clocks, regression tests for ownership/publication/filesystem safety, and a pinned `nf-core/rnaseq 3.26.0` acceptance workload, run against Nextflow `26.10.7` for pull requests and against `26.04.9` and `26.10.7` for release tags. The acceptance matrix runs `process + link`, `artifact + link`, and `artifact + copy`, requires the same eventual reclaim set across policies, and verifies that artifact mode retains a real mid-run timing advantage without damaging published results.
 
 For repository development:
 
