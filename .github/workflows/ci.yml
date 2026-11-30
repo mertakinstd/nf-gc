@@ -8,19 +8,71 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  build:
+    name: Build plugin
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      plugin-version: ${{ steps.build.outputs.plugin-version }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Bootstrap pinned toolchain
-        run: ./scripts/bootstrap-dev.sh
+        run: ./scripts/bootstrap-dev.sh 26.04.0
 
-      - name: Run test suite
-        run: ./scripts/test.sh
+      - name: Build and install plugin
+        id: build
+        env:
+          NF_GC_NEXTFLOW_VERSION: "26.04.0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/env.sh
+          ./gradlew clean test assemble installPlugin
+          plugin_version="$(sed -n "s/^version = '\([^']*\)'$/\1/p" build.gradle)"
+          echo "plugin-version=$plugin_version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload installed plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: nf-gc-plugin
+          path: .nxf/plugins/nf-gc-${{ steps.build.outputs.plugin-version }}
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    name: Nextflow ${{ matrix.nextflow }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        nextflow: ["26.04.0", "26.04.9", "26.10.7"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Bootstrap pinned toolchain
+        run: ./scripts/bootstrap-dev.sh ${{ matrix.nextflow }}
+
+      - name: Download installed plugin
+        uses: actions/download-artifact@v4
+        with:
+          name: nf-gc-plugin
+          path: .nxf/plugins/nf-gc-${{ needs.build.outputs.plugin-version }}
+
+      - name: Run nf-test
+        env:
+          NF_GC_NEXTFLOW_VERSION: ${{ matrix.nextflow }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/env.sh
+          nf-test test tests --verbose
 
   rnaseq-acceptance:
     name: nf-core/rnaseq acceptance
@@ -68,7 +120,7 @@ jobs:
           fi
 
       - name: Bootstrap pinned toolchain
-        run: ./scripts/bootstrap-dev.sh
+        run: ./scripts/bootstrap-dev.sh 26.10.7
 
       - name: Publish plugin to Nextflow Registry
         shell: bash

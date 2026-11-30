@@ -9,6 +9,9 @@ cd "$ROOT"
 
 source "$ROOT/scripts/env.sh"
 
+printf 'Nextflow runtime: %s\n' "$NF_GC_NEXTFLOW_VERSION"
+nextflow -version | head -n 5
+
 readonly RNASEQ_REVISION="e7ca46272c8f9d5ceee3f71759f4ba551d3217a4"
 readonly OUT_ROOT="$ROOT/.ci/rnaseq-acceptance"
 

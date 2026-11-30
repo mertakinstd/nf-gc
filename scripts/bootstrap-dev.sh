@@ -2,20 +2,21 @@
 # Copyright 2026 Mert Akin
 # SPDX-License-Identifier: Apache-2.0
 
+# Usage: ./scripts/bootstrap-dev.sh [nextflow-version ...]
+# With no arguments, every supported Nextflow runtime is installed.
+
 set -euo pipefail
 
 readonly JAVA_VERSION="21.0.12+8"
 readonly JAVA_FILE_VERSION="21.0.12_8"
-readonly NEXTFLOW_VERSION="26.04.6"
 readonly NF_TEST_VERSION="0.9.5"
 
-readonly NEXTFLOW_SHA256="182a63c74074e2dc7956ffa3c8cd59de952ed2c44394e21faf5e1736b945444c"
+readonly NEXTFLOW_VERSIONS=(26.04.0 26.04.9 26.10.7)
 readonly NF_TEST_SHA256="b7679eb90cdc9642bfa89e9634db02ce6e699de53ad35ef0e2f4847634fc1641"
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOLS_DIR="$ROOT/.tools"
 JAVA_HOME_LOCAL="$TOOLS_DIR/java"
-NEXTFLOW_BIN="$TOOLS_DIR/nextflow"
 NF_TEST_BIN="$TOOLS_DIR/nf-test"
 NF_TEST_JAR="$TOOLS_DIR/nf-test.jar"
 
@@ -76,6 +77,15 @@ verify_sha256() {
     local actual
     actual="$(sha256_of "$file")"
     [[ "$actual" == "$expected" ]] || die "Checksum mismatch for ${file##*/}: expected $expected, got $actual"
+}
+
+nextflow_sha256() {
+    case "$1" in
+        26.04.0) printf '%s\n' "5e2b4a354b4d7634d7211b71417d61606878fb49e9b224b50ded6e2c69114870" ;;
+        26.04.9) printf '%s\n' "240befc5fc206b76bdbed75fb3f34ca43ad822e7dfd1649474491cdc54e107be" ;;
+        26.10.7) printf '%s\n' "c54cd4b7be058e8954180b378a8efa6d61085bc433d7d9b06ec2cad2ad6580a6" ;;
+        *) die "Unsupported Nextflow version: $1 (supported: ${NEXTFLOW_VERSIONS[*]})" ;;
+    esac
 }
 
 platform_tuple() {
@@ -141,22 +151,25 @@ install_java() {
 }
 
 install_nextflow() {
-    local marker="$TOOLS_DIR/.nextflow-version"
-    if [[ -x "$NEXTFLOW_BIN" && -f "$marker" && "$(cat "$marker")" == "$NEXTFLOW_VERSION" ]]; then
-        log "Nextflow $NEXTFLOW_VERSION already installed"
+    local version="$1"
+    local expected bin tmp url
+    expected="$(nextflow_sha256 "$version")"
+    bin="$TOOLS_DIR/nextflow-$version/nextflow"
+
+    if [[ -f "$bin" && "$(sha256_of "$bin")" == "$expected" ]]; then
+        log "Nextflow $version already installed"
         return
     fi
 
-    local tmp url
     tmp="$(mktemp "${TMPDIR:-/tmp}/nf-gc-nextflow.XXXXXX")"
     register_cleanup "$tmp"
-    url="https://github.com/nextflow-io/nextflow/releases/download/v${NEXTFLOW_VERSION}/nextflow-${NEXTFLOW_VERSION}-dist"
+    url="https://github.com/nextflow-io/nextflow/releases/download/v${version}/nextflow-${version}-dist"
 
-    log "Downloading Nextflow $NEXTFLOW_VERSION"
+    log "Downloading Nextflow $version"
     download "$url" "$tmp"
-    verify_sha256 "$tmp" "$NEXTFLOW_SHA256"
-    install -m 0755 "$tmp" "$NEXTFLOW_BIN"
-    printf '%s\n' "$NEXTFLOW_VERSION" > "$marker"
+    verify_sha256 "$tmp" "$expected"
+    mkdir -p "$TOOLS_DIR/nextflow-$version"
+    install -m 0755 "$tmp" "$bin"
 
     rm -f "$tmp"
 }
@@ -193,23 +206,33 @@ WRAPPER
 }
 
 verify_installation() {
-    local java_version nextflow_version nf_test_version
+    local java_version nextflow_version nf_test_version version
 
     java_version="$($JAVA_HOME_LOCAL/bin/java -version 2>&1 | head -n 1)"
     [[ "$java_version" == *"21.0.12"* ]] || die "Unexpected Java version: $java_version"
 
-    nextflow_version="$(JAVA_HOME="$JAVA_HOME_LOCAL" PATH="$JAVA_HOME_LOCAL/bin:$TOOLS_DIR:$PATH" NXF_HOME="$ROOT/.nxf" NXF_VER="$NEXTFLOW_VERSION" "$NEXTFLOW_BIN" -version 2>&1)"
-    [[ "$nextflow_version" == *"version $NEXTFLOW_VERSION"* ]] || die "Unexpected Nextflow version output"
+    for version in "$@"; do
+        nextflow_version="$(JAVA_HOME="$JAVA_HOME_LOCAL" PATH="$JAVA_HOME_LOCAL/bin:$PATH" NXF_HOME="$ROOT/.nxf" NXF_VER="$version" "$TOOLS_DIR/nextflow-$version/nextflow" -version 2>&1)"
+        [[ "$nextflow_version" == *"version $version"* ]] || die "Unexpected Nextflow $version version output"
+        log "Nextflow $version verified"
+    done
 
     nf_test_version="$($NF_TEST_BIN version 2>&1)"
     [[ "$nf_test_version" == *"$NF_TEST_VERSION"* ]] || die "Unexpected nf-test version output: $nf_test_version"
 
     log "$java_version"
-    log "Nextflow $NEXTFLOW_VERSION verified"
     log "nf-test $NF_TEST_VERSION verified"
 }
 
 main() {
+    local versions=("$@") version
+    if [[ ${#versions[@]} -eq 0 ]]; then
+        versions=("${NEXTFLOW_VERSIONS[@]}")
+    fi
+    for version in "${versions[@]}"; do
+        nextflow_sha256 "$version" >/dev/null
+    done
+
     need_command uname
     need_command tar
     need_command awk
@@ -224,9 +247,11 @@ main() {
     read -r java_os java_arch <<< "$tuple"
 
     install_java "$java_os" "$java_arch"
-    install_nextflow
+    for version in "${versions[@]}"; do
+        install_nextflow "$version"
+    done
     install_nf_test
-    verify_installation
+    verify_installation "${versions[@]}"
 
     if command -v docker >/dev/null 2>&1; then
         log "Docker detected: $(docker --version 2>/dev/null || printf 'version unavailable')"

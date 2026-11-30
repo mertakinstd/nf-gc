@@ -17,10 +17,16 @@ source scripts/env.sh
 The bootstrap installs the following under `.tools/`:
 
 - Eclipse Temurin JDK `21.0.12+8`
-- Nextflow `26.04.6`
+- Nextflow `26.04.0`, `26.04.9`, and `26.10.7`, each in `.tools/nextflow-<version>/`
 - nf-test `0.9.5`
 
-Downloads are checksum-verified. `scripts/env.sh` sets `JAVA_HOME`, prepends the repo-local tools to `PATH`, pins `NXF_VER=26.04.6`, and uses the repo-local `.nxf/` directory as `NXF_HOME`.
+Downloads are checksum-verified. `./scripts/bootstrap-dev.sh 26.04.0` installs only the named Nextflow versions.
+
+`nf-gc` requires Nextflow `26.04.0` or newer, is compiled against `26.04.0`, and is tested on `26.04.0`, `26.04.9`, and `26.10.7`. `scripts/env.sh` sets `JAVA_HOME`, puts the selected Nextflow runtime and the repo-local tools on `PATH`, sets `NXF_VER` to the selected version, and uses the repo-local `.nxf/` directory as `NXF_HOME`. The default runtime is `26.10.7`; select another with `NF_GC_NEXTFLOW_VERSION`:
+
+```bash
+NF_GC_NEXTFLOW_VERSION=26.04.0 source scripts/env.sh
+```
 
 The bootstrap does not install system packages and never uses `sudo`, `apt`, `dnf`, Homebrew, or another package manager. Linux and macOS are supported on x86_64 and arm64/aarch64.
 
@@ -32,6 +38,12 @@ Run the core checks from the repository root:
 
 ```bash
 ./scripts/test.sh
+```
+
+This builds once and runs nf-test on the default runtime. Pass versions to run the full matrix:
+
+```bash
+./scripts/test.sh 26.04.0 26.04.9 26.10.7
 ```
 
 See [the test specification](../tests/testing.md) for the regression model and acceptance criteria.

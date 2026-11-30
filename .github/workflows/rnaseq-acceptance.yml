@@ -26,9 +26,13 @@ concurrency:
 
 jobs:
   rnaseq-acceptance:
-    name: Nextflow 26.04.6 / nf-core-rnaseq 3.26.0
+    name: Nextflow ${{ matrix.nextflow }} / nf-core-rnaseq 3.26.0
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        nextflow: ${{ fromJSON(github.event_name == 'pull_request' && '["26.10.7"]' || '["26.04.9","26.10.7"]') }}
 
     steps:
       - name: Checkout
@@ -42,12 +46,12 @@ jobs:
             .nxf/assets
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: rnaseq-acceptance-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-dev.sh', 'scripts/env.sh', 'gradlew', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle', 'build.gradle') }}-e7ca46272c8f9d5ceee3f71759f4ba551d3217a4
+          key: rnaseq-acceptance-${{ runner.os }}-nf${{ matrix.nextflow }}-${{ hashFiles('scripts/bootstrap-dev.sh', 'scripts/env.sh', 'gradlew', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle', 'build.gradle') }}-e7ca46272c8f9d5ceee3f71759f4ba551d3217a4
           restore-keys: |
-            rnaseq-acceptance-${{ runner.os }}-
+            rnaseq-acceptance-${{ runner.os }}-nf${{ matrix.nextflow }}-
 
       - name: Bootstrap pinned toolchain
-        run: ./scripts/bootstrap-dev.sh
+        run: ./scripts/bootstrap-dev.sh ${{ matrix.nextflow }}
 
       - name: Runner diagnostics
         shell: bash
@@ -58,13 +62,15 @@ jobs:
           df -h
 
       - name: Run three-way nf-core/rnaseq acceptance
+        env:
+          NF_GC_NEXTFLOW_VERSION: ${{ matrix.nextflow }}
         run: ./scripts/ci/run-rnaseq-acceptance.sh
 
       - name: Upload acceptance evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nf-core-rnaseq-acceptance-${{ github.run_id }}
+          name: nf-core-rnaseq-acceptance-nf${{ matrix.nextflow }}-${{ github.run_id }}
           if-no-files-found: warn
           retention-days: 7
           path: |
