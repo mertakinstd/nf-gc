@@ -10,8 +10,12 @@ import nextflow.processor.TaskConfig
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
 import nextflow.script.ProcessConfigV1
+import nextflow.script.ProcessConfigV2
 import nextflow.script.params.FileOutParam
 import nextflow.script.params.OutputsList
+import nextflow.script.params.v2.ProcessOutput
+import nextflow.script.params.v2.ProcessOutputsDef
+import nextflow.util.RecordMap
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -285,6 +289,64 @@ class GcArtifactRegistryTest extends Specification {
         !Files.exists(slowArtifact)
     }
 
+    def 'typed output Paths reach their exact port only when the output value can be enumerated'() {
+        given:
+        def channel = new DataflowBroadcast()
+        def output = Mock(ProcessOutput) { getOutChannel() >> channel }
+        def outputsDef = Mock(ProcessOutputsDef) {
+            getParams() >> [output]
+            getTopics() >> []
+        }
+        def producerConfig = Mock(ProcessConfigV2) { getOutputs() >> outputsDef }
+        def producer = Mock(TaskProcessor) {
+            getName() >> 'TYPED_SOURCE'
+            getConfig() >> producerConfig
+        }
+        def consumer = process('TYPED_CONSUMER')
+        def port = new GcProcessGraph.OutputPort(producer, channel)
+        def graph = new GcProcessGraph(
+            new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>([(producer): identityProcessSet([consumer]), (consumer): identityProcessSet()]),
+            new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>([(producer): identityProcessSet(), (consumer): identityProcessSet([producer])]),
+            new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>([(producer): new LinkedHashSet<>([port]), (consumer): new LinkedHashSet<GcProcessGraph.OutputPort>()]),
+            new LinkedHashMap<GcProcessGraph.OutputPort,Set<TaskProcessor>>([(port): identityProcessSet([consumer])]),
+            new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>([(producer): new LinkedHashSet<GcProcessGraph.OutputPort>(), (consumer): new LinkedHashSet<>([port])]),
+            new LinkedHashMap<GcProcessGraph.OutputPort,GcProcessGraph.PortRouteKind>([(port): GcProcessGraph.PortRouteKind.DIRECT]),
+            new LinkedHashMap<GcProcessGraph.OutputPort,Set<groovyx.gpars.dataflow.operator.DataflowProcessor>>([(port): Collections.emptySet()]),
+            new LinkedHashSet<GcProcessGraph.OutputPort>()
+        )
+        def registry = new GcArtifactRegistry(graph, null, GcMode.PROCESS)
+        def workDir = Files.createDirectories(tempDir.resolve("typed-${label}"))
+        def artifact = Files.writeString(workDir.resolve('reads.txt'), 'reads')
+        def taskConfig = Mock(TaskConfig) { getPublishDir() >> Collections.emptyList() }
+        def task = Mock(TaskRun) {
+            getProcessor() >> producer
+            getCached() >> false
+            isSuccess() >> true
+            getWorkDir() >> workDir
+            getTargetDir() >> workDir
+            hasTypedInputsOutputs() >> true
+            getOutputs() >> [(output): wrap(artifact)]
+            getOutputFiles() >> [artifact]
+            getInputFilesMap() >> Collections.emptyMap()
+            getConfig() >> taskConfig
+            getName() >> producer.name
+        }
+
+        when:
+        registry.onTaskComplete(task)
+        registry.onProcessTerminated(producer)
+        registry.onProcessTerminated(consumer)
+        def deleted = registry.onOutputClosed(port)
+
+        then:
+        (deleted*.path == [artifact]) == releasedAtPortClosure
+        Files.exists(artifact) == !releasedAtPortClosure
+
+        where:
+        label    | wrap                                                                   | releasedAtPortClosure
+        'record' | { Path p -> new RecordMap([sample: 's1', reads: [p], meta: [id: 1]]) } | true
+        'opaque' | { Path p -> new Expando(reads: p) }                                    | false
+    }
 
     def 'successful flow completion is a final coarse seal even if process closure was not observed'() {
         given:

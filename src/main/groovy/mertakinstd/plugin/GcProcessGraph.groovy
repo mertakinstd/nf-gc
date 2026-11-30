@@ -15,6 +15,7 @@
  */
 package mertakinstd.plugin
 
+import java.nio.file.Path
 import java.util.ArrayDeque
 import java.util.ArrayList
 import java.util.Collection
@@ -30,6 +31,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
 import groovyx.gpars.dataflow.operator.DataflowProcessor
 import nextflow.dag.DAG
+import nextflow.extension.CH
 import nextflow.processor.TaskProcessor
 import nextflow.script.ProcessConfigV1
 import nextflow.script.ProcessConfigV2
@@ -40,8 +42,11 @@ import nextflow.script.params.InputsList
 import nextflow.script.params.OutParam
 import nextflow.script.params.OutputsList
 import nextflow.script.params.TupleInParam
+import nextflow.script.params.v2.ProcessInput
+import nextflow.script.params.v2.ProcessInputsDef
 import nextflow.script.params.v2.ProcessOutputsDef
 import nextflow.script.params.v2.ProcessTopic
+import nextflow.script.params.v2.ProcessTupleInput
 
 /**
  * Process projection of Nextflow's workflow DAG plus producer output-port
@@ -183,6 +188,7 @@ final class GcProcessGraph {
             targets.add(edge)
         }
 
+        final boolean producersComplete = !hasUnsourcedQueueInput(dag)
         final Map<TaskProcessor, Set<TaskProcessor>> consumers = new IdentityHashMap<>()
         final Map<TaskProcessor, Set<TaskProcessor>> producers = new IdentityHashMap<>()
         final Map<TaskProcessor, Set<OutputPort>> outputPorts = new IdentityHashMap<>()
@@ -220,10 +226,6 @@ final class GcProcessGraph {
             if( process == null )
                 continue
 
-            final List<DAG.Edge> edges = outgoing.get(vertex)
-            if( edges == null || edges.isEmpty() )
-                continue
-
             /* Nextflow output topics are connected outside the normal DAG edge
              * projection. A topic source may therefore look like a leaf here even
              * though channel.topic(...) can still consume it. Use Nextflow's own
@@ -232,7 +234,7 @@ final class GcProcessGraph {
             final Set<Object> topicChannels = topicOutputChannels(process)
 
             final Map<Object, List<DAG.Edge>> byChannel = new IdentityHashMap<>()
-            for( DAG.Edge edge : edges ) {
+            for( DAG.Edge edge : outgoing.get(vertex) ?: Collections.<DAG.Edge>emptyList() ) {
                 if( edge.channel == null )
                     continue
                 List<DAG.Edge> sameChannel = byChannel.get(edge.channel)
@@ -247,7 +249,9 @@ final class GcProcessGraph {
                 final OutputPort port = new OutputPort(process, entry.key)
                 final RouteInfo route = analyzeRoute(entry.value, outgoing, process)
                 final Set<TaskProcessor> portConsumers = route.consumers
-                final boolean requiresGlobalSeal = topicChannels == null || topicChannels.contains(entry.key)
+                final boolean requiresGlobalSeal = !producersComplete
+                    || topicChannels == null
+                    || topicChannels.contains(entry.key)
                 final PortRouteKind routeKind = requiresGlobalSeal
                     ? PortRouteKind.FALLBACK
                     : classifyRoute(entry.value, outgoing)
@@ -272,6 +276,20 @@ final class GcProcessGraph {
                     upstreamPorts.add(port)
                 }
             }
+
+            /* A typed process binds each topic to its own channel, which never
+             * appears as a DAG edge. It is still a port of the producer, and only
+             * the global flow seal closes it. */
+            for( Object channel : topicChannels ?: Collections.emptySet() ) {
+                if( byChannel.containsKey(channel) )
+                    continue
+                final OutputPort port = new OutputPort(process, channel)
+                outputPorts.get(process).add(port)
+                globalSealPorts.add(port)
+                consumersByPort.put(port, newIdentityProcessSet())
+                routeKinds.put(port, PortRouteKind.FALLBACK)
+                runtimeClosureProcessors.put(port, Collections.<DataflowProcessor>emptySet())
+            }
         }
 
         return new GcProcessGraph(
@@ -284,6 +302,22 @@ final class GcProcessGraph {
             runtimeClosureProcessors,
             globalSealPorts
         )
+    }
+
+    /**
+     * A process input edge without a source vertex is normal for a value
+     * channel (a literal or parameter). A queue channel always has a producer,
+     * so a sourceless queue input means the DAG lost that producer's edge, as
+     * Nextflow 26.04 does for typed process inputs. The lost producer's output
+     * then looks terminal or under-consumed, so no port of such a graph can be
+     * classified before the global flow seal.
+     */
+    private static boolean hasUnsourcedQueueInput(DAG dag) {
+        for( DAG.Edge edge : dag.edges ) {
+            if( edge.from == null && edge.to?.process != null && edge.channel != null && !CH.isValue(edge.channel) )
+                return true
+        }
+        return false
     }
 
     /**
@@ -524,7 +558,7 @@ final class GcProcessGraph {
     }
 
     private static boolean reservationSafeBoundary(TaskProcessor process, Object channel) {
-        if( process == null || channel == null || !(process.config instanceof ProcessConfigV1) )
+        if( process == null || channel == null )
             return false
         try {
             /* Job arrays may defer TaskPending until the process operator stops;
@@ -532,9 +566,23 @@ final class GcProcessGraph {
              * established fallback path. */
             if( process.config.getArray() > 0 )
                 return false
-            final InputsList inputs = ((ProcessConfigV1)process.config).getInputs()
-            if( inputs == null || !inputs.ofType(EachInParam).isEmpty() )
+
+            final List<? extends InParam> inputs
+            if( process.config instanceof ProcessConfigV1 ) {
+                final InputsList legacy = ((ProcessConfigV1)process.config).getInputs()
+                if( legacy == null || !legacy.ofType(EachInParam).isEmpty() )
+                    return false
+                inputs = legacy
+            }
+            else if( process.config instanceof ProcessConfigV2 ) {
+                final ProcessInputsDef typed = ((ProcessConfigV2)process.config).getInputs()
+                if( typed == null )
+                    return false
+                inputs = typed.getParams()
+            }
+            else {
                 return false
+            }
 
             boolean matched = false
             for( InParam input : inputs ) {
@@ -551,6 +599,7 @@ final class GcProcessGraph {
         }
     }
 
+    /** True when the input stages a concrete Path that TaskPending can reserve. */
     private static boolean containsFileInput(InParam input) {
         if( input instanceof FileInParam )
             return true
@@ -560,7 +609,19 @@ final class GcProcessGraph {
                     return true
             }
         }
-        return false
+        if( input instanceof ProcessTupleInput ) {
+            for( ProcessInput component : ((ProcessTupleInput)input).getComponents() ) {
+                if( isTypedPathInput(component) )
+                    return true
+            }
+            return false
+        }
+        return input instanceof ProcessInput && isTypedPathInput((ProcessInput)input)
+    }
+
+    private static boolean isTypedPathInput(ProcessInput input) {
+        final Class type = input?.getType()
+        return type != null && Path.isAssignableFrom(type)
     }
 
     private static boolean isLeaf(DAG.Vertex vertex, Map<DAG.Vertex,List<DAG.Edge>> outgoing) {

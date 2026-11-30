@@ -72,6 +72,8 @@ reclaiming an eligible Path.
 | artifact | `retains overlapping declared Paths as one conservative physical tree` | Ancestor/descendant outputs are retained together so deleting one declaration cannot corrupt an active consumer, publication, or workflow output; unrelated siblings remain independently collectible. |
 | artifact | `reclaims conditionally unpublished hard-link intermediates at their concrete last-use boundaries` | A hard-link `publishDir` whose `saveAs` rejects an intermediate does not create an artificial publication hold; direct and operator-backed intermediates are reclaimed during the run once their real demand closes, while published siblings remain retained. |
 | artifact | `does not treat a topic file as terminal before its topic demand completes` | A `topic:` output is not reclaimed merely because its normal DAG edge is a leaf; topic demand must complete before reclamation. |
+| artifact | `reclaims a typed intermediate after its typed consumer and retains the typed workflow output` | Typed (`nextflow.enable.types`) processes follow the same concrete-Path contract: an intermediate is reclaimed during the run, never before its consumer completes, and the typed workflow output is retained. |
+| artifact | `keeps a typed topic file until its topic demand completes` | A typed `topic:` binds its own channel outside the DAG; a Path that also leaves through an ordinary output stays live until the topic demand completes, not merely until the direct reader finishes. |
 | process | `reclaims one-to-one artifacts only after the consumer process terminates` | Process mode uses consumer-process closure rather than individual consumer-task completion. |
 | process | `reclaims sibling output ports at their own consumer-process boundaries` | Process mode keeps concrete Path identity and output-port provenance, but waits for the producer and that Path's downstream consumer processes rather than individual consumer tasks. |
 | process | `waits for every fan-out consumer process before reclaiming producer artifacts` | Process mode retains a fan-out producer artifact until every downstream consumer process closes. |
@@ -88,6 +90,7 @@ reclaiming an eligible Path.
 | process | `retains an upstream concrete artifact when its pass-through lineage is a workflow output` | Exact workflow-output retention propagates through same-Path pass-through lineage in process mode as well. |
 | process | `falls back globally when workflow-output provenance is derived and untrusted` | Derived/unmatched workflow-output provenance is conservative in both modes. |
 | process | `waits for the global flow seal when topic demand is outside the process projection` | Process mode does not treat topic-backed demand as closed merely because no ordinary process consumer is visible. |
+| process | `reclaims a typed intermediate only after its typed consumer process terminates` | Typed processes use the same process-level closure as untyped ones; their intermediates wait for the consumer process. |
 
 Field-derived lifetime cases also use small dedicated fixtures when adding them to
 the shared model would make every semantic assertion pay for unrelated mechanics.
@@ -96,6 +99,12 @@ large intermediates: conditional `saveAs`, hard-link publication, direct demand,
 and operator-backed demand. `tests/semantics/topic_lifetime.nf` covers the
 Nextflow `topic:` demand surface that is not represented by an ordinary producer
 DAG edge.
+`tests/semantics/typed_process.nf` covers typed processes, whose inputs,
+outputs and topics use Nextflow's typed declaration model. Nextflow 26.04 drops
+typed queue-input edges from its DAG, so nf-gc holds every Path of such a run
+until the global flow seal; 26.10 keeps the edges and typed intermediates are
+reclaimed at their concrete consumer boundary. The typed contracts therefore
+assert the version-independent safety and reclamation boundaries.
 
 Workflow-output cases use small dedicated fixtures because declaring a workflow
 output changes the run-global Nextflow output surface. Keeping those declarations

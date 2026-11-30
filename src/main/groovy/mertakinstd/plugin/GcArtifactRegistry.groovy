@@ -45,11 +45,15 @@ import nextflow.processor.PublishDir
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
 import nextflow.script.ProcessConfigV1
+import nextflow.script.ProcessConfigV2
 import nextflow.script.params.EachInParam
 import nextflow.script.params.FileOutParam
 import nextflow.script.params.InputsList
 import nextflow.script.params.OutParam
 import nextflow.script.params.TupleOutParam
+import nextflow.script.params.v2.ProcessOutput
+import nextflow.script.params.v2.ProcessOutputsDef
+import nextflow.script.params.v2.ProcessTopic
 
 /**
  * Tracks Nextflow-owned task outputs and reclaims them according to the
@@ -793,8 +797,11 @@ final class GcArtifactRegistry {
                 final InputsList inputs = config.getInputs()
                 return inputs != null && !inputs.ofType(EachInParam).isEmpty()
             }
-            /* Unknown/typed input models stay conservative until their reuse
-             * semantics can be proven from a stable Nextflow API. */
+            /* Typed inputs have no `each` expansion: every task receives its own
+             * channel item. Value-channel reuse is classified by the port itself. */
+            if( consumer.config instanceof ProcessConfigV2 )
+                return false
+            /* Unknown input models stay conservative. */
             return true
         }
         catch( Exception e ) {
@@ -1164,17 +1171,18 @@ final class GcArtifactRegistry {
     }
 
     /**
-     * Resolve legacy task file outputs to their top-level process output channel.
-     * Typed outputs remain conservative until Nextflow exposes an equally exact
-     * declaration-to-path mapping for that model.
+     * Resolve task output Paths to the top-level process output channels that
+     * carry them. A null result means the mapping is not exact for this task.
      */
     private Map<Path, Set<GcProcessGraph.OutputPort>> outputPortsByPath(TaskRun task, Path workDir) {
-        if( task.hasTypedInputsOutputs() )
-            return null
-        if( !(task.processor.config instanceof ProcessConfigV1) )
-            return null
+        if( task.processor.config instanceof ProcessConfigV2 )
+            return typedOutputPortsByPath(task, (ProcessConfigV2)task.processor.config, workDir)
+        if( task.processor.config instanceof ProcessConfigV1 && !task.hasTypedInputsOutputs() )
+            return legacyOutputPortsByPath(task, (ProcessConfigV1)task.processor.config, workDir)
+        return null
+    }
 
-        final ProcessConfigV1 config = (ProcessConfigV1)task.processor.config
+    private Map<Path, Set<GcProcessGraph.OutputPort>> legacyOutputPortsByPath(TaskRun task, ProcessConfigV1 config, Path workDir) {
         final Map<FileOutParam, GcProcessGraph.OutputPort> portsByParam = new IdentityHashMap<>()
 
         for( OutParam output : config.getOutputs() ) {
@@ -1211,17 +1219,93 @@ final class GcArtifactRegistry {
             appendOutputPaths(entry.value, values)
             for( Path raw : values ) {
                 final Path path = normalize(raw, workDir)
-                if( path == null )
-                    continue
-                Set<GcProcessGraph.OutputPort> ports = result.get(path)
-                if( ports == null ) {
-                    ports = new LinkedHashSet<GcProcessGraph.OutputPort>()
-                    result.put(path, ports)
-                }
-                ports.add(port)
+                if( path != null )
+                    portsFor(result, path).add(port)
             }
         }
         return result
+    }
+
+    /**
+     * Typed outputs are resolved values that may nest Paths in collections, maps
+     * and records. Topic values bind straight to their topic channel without
+     * entering task outputs, and one Path can be emitted through both an output
+     * and a topic, so every realized Path of a topic-declaring process also
+     * carries all of its topic ports. A realized Path reached by no port, or a
+     * value whose Paths cannot be enumerated, leaves the mapping inexact.
+     */
+    private Map<Path, Set<GcProcessGraph.OutputPort>> typedOutputPortsByPath(TaskRun task, ProcessConfigV2 config, Path workDir) {
+        final ProcessOutputsDef outputs = config.getOutputs()
+        if( outputs == null )
+            return null
+
+        final Map<OutParam,Object> values = task.getOutputs()
+        final Map<Path, Set<GcProcessGraph.OutputPort>> result = new LinkedHashMap<>()
+        for( ProcessOutput output : outputs.getParams() ) {
+            final GcProcessGraph.OutputPort port = graph.outputPort(task.processor, output.getOutChannel())
+            if( port == null || values == null || !values.containsKey(output) )
+                return null
+
+            final List<Path> paths = new ArrayList<>()
+            if( !appendTypedOutputPaths(values.get(output), paths) )
+                return null
+            for( Path raw : paths ) {
+                final Path path = normalize(raw, workDir)
+                if( path != null )
+                    portsFor(result, path).add(port)
+            }
+        }
+
+        final List<GcProcessGraph.OutputPort> topicPorts = new ArrayList<>()
+        for( ProcessTopic topic : outputs.getTopics() ) {
+            final GcProcessGraph.OutputPort port = graph.outputPort(task.processor, topic.getChannel())
+            if( port == null )
+                return null
+            topicPorts.add(port)
+        }
+
+        for( Path artifact : realizedOutputPaths(task.outputFiles, workDir) ) {
+            if( topicPorts.isEmpty() && !result.containsKey(artifact) )
+                return null
+            portsFor(result, artifact).addAll(topicPorts)
+        }
+        return result
+    }
+
+    private static Set<GcProcessGraph.OutputPort> portsFor(Map<Path, Set<GcProcessGraph.OutputPort>> portsByPath, Path path) {
+        Set<GcProcessGraph.OutputPort> ports = portsByPath.get(path)
+        if( ports == null ) {
+            ports = new LinkedHashSet<GcProcessGraph.OutputPort>()
+            portsByPath.put(path, ports)
+        }
+        return ports
+    }
+
+    /** Return false when a value may hold Paths that cannot be enumerated. */
+    private static boolean appendTypedOutputPaths(Object value, Collection<Path> result) {
+        if( value == null || value instanceof CharSequence || value instanceof Number
+                || value instanceof Boolean || value instanceof Character || value instanceof Enum )
+            return true
+        if( value instanceof Path ) {
+            result.add((Path)value)
+            return true
+        }
+        if( value instanceof Map ) {
+            for( Object rawEntry : ((Map)value).entrySet() ) {
+                final Map.Entry entry = (Map.Entry)rawEntry
+                if( !appendTypedOutputPaths(entry.key, result) || !appendTypedOutputPaths(entry.value, result) )
+                    return false
+            }
+            return true
+        }
+        if( value instanceof Collection ) {
+            for( Object item : (Collection)value ) {
+                if( !appendTypedOutputPaths(item, result) )
+                    return false
+            }
+            return true
+        }
+        return false
     }
 
     private static Set<Path> realizedOutputPaths(Collection<Path> outputs, Path workDir) {
