@@ -186,7 +186,7 @@ class GcArtifactRegistryTest extends Specification {
     def 'process mode reclaims sibling Paths at independent output-port process closures'() {
         given:
         /* FileOutParam.getOutChannel() is a DataflowWriteChannel in
-         * Nextflow 26.04.6; use the real channel shape so this fixture exercises
+         * Nextflow; use the real channel shape so this fixture exercises
          * Path-to-port resolution instead of Spock's incompatible-return fallback. */
         def fastChannel = new DataflowBroadcast()
         def slowChannel = new DataflowBroadcast()

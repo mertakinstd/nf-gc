@@ -22,7 +22,6 @@ import java.nio.file.StandardOpenOption
 import java.util.ArrayList
 import java.util.Collections
 import java.util.List
-import java.util.Map
 import java.util.LinkedHashSet
 import java.util.Set
 import java.util.function.BiConsumer
@@ -244,24 +243,25 @@ class GcObserver implements TraceObserverV2 {
 
 
     /**
-     * Resolve direct workflow-output provenance by channel identity. Nextflow's
-     * workflow output map already contains the broadcast-backed write channels
-     * before flow ignition, so no synthetic read subscriber is required.
-     * Unsupported/derived output channels keep the existing run-level fallback.
+     * Resolve direct workflow-output provenance by channel identity. Nextflow
+     * already holds the broadcast-backed workflow-output write channels before
+     * flow ignition, so no synthetic read subscriber is required.
+     * Unresolved, unsupported, or derived output channels keep the run-level
+     * fallback.
      */
     private void configureWorkflowOutputProvenance() {
         if( session == null || artifactRegistry == null || processGraph == null )
             return
 
-        final Map outputs = session.outputs
-        if( outputs == null || outputs.isEmpty() ) {
-            artifactRegistry.setWorkflowOutputPorts(Collections.<GcProcessGraph.OutputPort>emptySet(), true)
+        final GcWorkflowOutputs outputs = GcWorkflowOutputs.of(session)
+        if( !outputs.resolved ) {
+            artifactRegistry.setWorkflowOutputPorts(Collections.<GcProcessGraph.OutputPort>emptySet(), false)
             return
         }
 
         boolean trusted = true
         final Set<GcProcessGraph.OutputPort> ports = new LinkedHashSet<>()
-        for( Object channel : outputs.values() ) {
+        for( Object channel : outputs.channels ) {
             final Set<GcProcessGraph.OutputPort> matches = processGraph.outputPortsForChannel(channel)
             if( matches.isEmpty() ) {
                 trusted = false

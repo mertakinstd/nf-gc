@@ -226,6 +226,7 @@ final class GcArtifactRegistry {
     private final Map<GcProcessGraph.OutputPort, Set<Path>> artifactsByPort = new LinkedHashMap<>()
     private final Set<GcProcessGraph.OutputPort> workflowOutputPorts = new LinkedHashSet<>()
     private final Set<GcProcessGraph.OutputPort> runtimeSealedPorts = new LinkedHashSet<>()
+    private final boolean workflowOutputsPresent
     private boolean workflowOutputProvenanceTrusted
     private boolean flowComplete
 
@@ -243,7 +244,8 @@ final class GcArtifactRegistry {
         this.session = session
         this.gcMode = gcMode
         this.traceSink = traceSink
-        this.workflowOutputProvenanceTrusted = !hasWorkflowOutputs()
+        this.workflowOutputsPresent = session != null && GcWorkflowOutputs.of(session).present
+        this.workflowOutputProvenanceTrusted = !workflowOutputsPresent
     }
 
 
@@ -291,7 +293,7 @@ final class GcArtifactRegistry {
             return Collections.emptyList()
 
         /*
-         * Nextflow 26.04.6 reaches TraceObserverV2.onFlowComplete only after
+         * Nextflow 26.04 and 26.10 reach TraceObserverV2.onFlowComplete only after
          * Session.await() has joined process/operator activity and Session.destroy()
          * has drained the finalize/publish pools. This is the coarse global seal
          * used by both modes for otherwise-unobservable demand and deferred async
@@ -457,18 +459,16 @@ final class GcArtifactRegistry {
         if( retainSymlinkBackingArtifacts(plan.ownedOutputs, workDir) )
             plan.filesystemFallback = true
 
-        final boolean workflowOutputsPresent = hasWorkflowOutputs()
         if( workflowOutputsPresent && !workflowOutputProvenanceTrusted ) {
             plan.workflowFallback = true
             return plan
         }
 
-        final boolean workflowPortsRequired = workflowOutputsPresent
         try {
             plan.outputPortsByPath = outputPortsByPath(task, workDir)
         }
         catch( Throwable e ) {
-            if( workflowPortsRequired ) {
+            if( workflowOutputsPresent ) {
                 log.warn "nf-gc could not resolve workflow-output provenance for task ${task.name}; keeping task outputs", e
                 plan.workflowFallback = true
                 return plan
@@ -673,16 +673,6 @@ final class GcArtifactRegistry {
         if( paths == null || paths.isEmpty() )
             return Collections.emptyList()
         return Collections.unmodifiableList(deleteReadyArtifacts(new ArrayList<Path>(paths)))
-    }
-
-    private boolean hasWorkflowOutputs() {
-        try {
-            return session != null && session.outputs != null && !session.outputs.isEmpty()
-        }
-        catch( Throwable e ) {
-            log.warn 'nf-gc could not resolve workflow outputs; keeping task outputs', e
-            return true
-        }
     }
 
     private void extendArtifactDemand(Path rawSource, Collection<GcProcessGraph.OutputPort> ports) {
