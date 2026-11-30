@@ -230,8 +230,10 @@ final class GcArtifactRegistry {
     private final Map<GcProcessGraph.OutputPort, Set<Path>> artifactsByPort = new LinkedHashMap<>()
     private final Set<GcProcessGraph.OutputPort> workflowOutputPorts = new LinkedHashSet<>()
     private final Set<GcProcessGraph.OutputPort> runtimeSealedPorts = new LinkedHashSet<>()
-    private final boolean workflowOutputsPresent
-    private boolean workflowOutputProvenanceTrusted
+    /* The observer sets both right after construction, before any task event.
+     * Untrusted provenance or a non-empty port set means the run declares
+     * workflow outputs. */
+    private boolean workflowOutputProvenanceTrusted = true
     private boolean flowComplete
 
     GcArtifactRegistry(
@@ -248,8 +250,6 @@ final class GcArtifactRegistry {
         this.session = session
         this.gcMode = gcMode
         this.traceSink = traceSink
-        this.workflowOutputsPresent = session != null && GcWorkflowOutputs.of(session).present
-        this.workflowOutputProvenanceTrusted = !workflowOutputsPresent
     }
 
 
@@ -463,7 +463,7 @@ final class GcArtifactRegistry {
         if( retainSymlinkBackingArtifacts(plan.ownedOutputs, workDir) )
             plan.filesystemFallback = true
 
-        if( workflowOutputsPresent && !workflowOutputProvenanceTrusted ) {
+        if( !workflowOutputProvenanceTrusted ) {
             plan.workflowFallback = true
             return plan
         }
@@ -472,7 +472,7 @@ final class GcArtifactRegistry {
             plan.outputPortsByPath = outputPortsByPath(task, workDir)
         }
         catch( Throwable e ) {
-            if( workflowOutputsPresent ) {
+            if( !workflowOutputPorts.isEmpty() ) {
                 log.warn "nf-gc could not resolve workflow-output provenance for task ${task.name}; keeping task outputs", e
                 plan.workflowFallback = true
                 return plan
@@ -481,7 +481,7 @@ final class GcArtifactRegistry {
             plan.outputPortsByPath = null
         }
 
-        if( workflowOutputsPresent ) {
+        if( !workflowOutputPorts.isEmpty() ) {
             if( plan.outputPortsByPath == null ) {
                 plan.workflowFallback = true
                 return plan

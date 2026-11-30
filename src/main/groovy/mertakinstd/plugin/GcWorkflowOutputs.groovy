@@ -60,11 +60,6 @@ final class GcWorkflowOutputs {
         return channels != null
     }
 
-    /** True unless the run is known to declare no workflow output. */
-    boolean isPresent() {
-        return channels == null || !channels.isEmpty()
-    }
-
     List<Object> getChannels() {
         if( channels == null )
             throw new IllegalStateException('Workflow outputs are unresolved')
@@ -84,7 +79,7 @@ final class GcWorkflowOutputs {
             if( script != null && !script.respondsTo('getEntryFlow').isEmpty() ) {
                 final Object entry = script.getClass().getMethod('getEntryFlow').invoke(script)
                 if( entry instanceof WorkflowDef )
-                    return new GcWorkflowOutputs(entryFlowOutputs((WorkflowDef)entry))
+                    return ofEntryFlow((WorkflowDef)entry)
             }
             log.warn 'nf-gc found no supported workflow-output surface in this Nextflow runtime; task outputs will be kept'
         }
@@ -95,13 +90,14 @@ final class GcWorkflowOutputs {
         return UNRESOLVED
     }
 
-    private static Collection<?> entryFlowOutputs(WorkflowDef entry) {
+    /** The 26.10 surface: an entry workflow without outputs refuses `out`. */
+    static GcWorkflowOutputs ofEntryFlow(WorkflowDef entry) {
         try {
-            return entry.getOut()
+            return new GcWorkflowOutputs(entry.getOut())
         }
         catch( ScriptRuntimeException e ) {
             if( e.message?.contains(NO_OUTPUTS_MESSAGE) )
-                return Collections.emptyList()
+                return new GcWorkflowOutputs(Collections.emptyList())
             throw e
         }
     }
