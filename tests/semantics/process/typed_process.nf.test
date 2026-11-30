@@ -4,7 +4,7 @@ nextflow_pipeline {
     script "tests/semantics/typed_process.nf"
     config "tests/config/gc_mode_process.config"
 
-    test("reclaims a typed intermediate only after its typed consumer process terminates") {
+    test("reclaims a relayed typed intermediate only after its downstream consumer process terminates") {
         then {
             assert workflow.success
             assert workflow.trace.failed().size() == 0
@@ -19,6 +19,27 @@ nextflow_pipeline {
                 }
                 assert deleted > consumerTerminated
                 assert flowComplete > deleted
+            }
+        }
+    }
+
+    test("retains an upstream typed artifact when its pass-through lineage is a workflow output") {
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+
+            ['s1', 's2'].each { sample ->
+                def consumerComplete = events.find { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'TYPED_CONSUMER'
+                        && java.nio.file.Files.exists(java.nio.file.Path.of(f[4]).resolve("${sample}.result"))
+                }
+                assert consumerComplete != null
+
+                def result = java.nio.file.Path.of(consumerComplete.split('\t', 5)[4]).resolve("${sample}.result")
+                assert !events.any { it == "ARTIFACT_DELETED\tTYPED_CONSUMER\t${result}" }
+                assert java.nio.file.Files.exists(result, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                 assert path("$launchDir/results/results/${sample}.result").text == "${sample}\n"
             }
         }

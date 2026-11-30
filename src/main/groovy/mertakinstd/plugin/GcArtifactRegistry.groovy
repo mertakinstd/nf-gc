@@ -469,17 +469,14 @@ final class GcArtifactRegistry {
         }
 
         try {
-            plan.outputPortsByPath = outputPortsByPath(task, workDir)
+            plan.outputPortsByPath = outputPortsByPath(task, workDir, stagedInputs.values())
         }
         catch( Throwable e ) {
-            if( !workflowOutputPorts.isEmpty() ) {
-                log.warn "nf-gc could not resolve workflow-output provenance for task ${task.name}; keeping task outputs", e
-                plan.workflowFallback = true
-                return plan
-            }
-            log.warn "nf-gc could not resolve output-port provenance for task ${task.name}; this artifact will use coarse process liveness", e
+            log.warn "nf-gc could not resolve output-port provenance for task ${task.name}; its outputs and pass-through sources fall back conservatively", e
             plan.outputPortsByPath = null
         }
+        if( task.processor.config instanceof ProcessConfigV2 )
+            classifyTypedPassThrough(plan, realizedOutputs, stagedInputs)
 
         if( !workflowOutputPorts.isEmpty() ) {
             if( plan.outputPortsByPath == null ) {
@@ -503,8 +500,13 @@ final class GcArtifactRegistry {
         final Path targetDir = normalize(task.targetDir, null)
         plan.targetDirUnsafe = targetDir == null || !targetDir.equals(workDir)
 
+        /* publishDir sees only realized work-directory outputs; a typed
+         * pass-through emitted as its upstream Path is never published. */
         final Set<Path> publicationCandidates = new LinkedHashSet<>(plan.ownedOutputs)
-        publicationCandidates.addAll(plan.exactPassThrough.keySet())
+        for( Path declaration : plan.exactPassThrough.keySet() ) {
+            if( realizedOutputs.contains(declaration) )
+                publicationCandidates.add(declaration)
+        }
         plan.publication = publicationProtection(task, publicationCandidates)
 
         /* This is the single owned-Path eligibility set consumed by both modes.
@@ -517,6 +519,40 @@ final class GcArtifactRegistry {
                 plan.reclaimableOwnedOutputs.add(artifact)
         }
         return plan
+    }
+
+    /**
+     * A typed output or topic can re-emit a staged input as its upstream Path, or
+     * as a Path derived from its staged name, without adding it to the task's
+     * output files. Such a Path is the same artifact flowing on: an exact source
+     * extends that source's demand like any pass-through, and a Path inside or
+     * around a staged tree retains that source conservatively. Without an exact
+     * output mapping any staged input may have been re-emitted, so every source
+     * is treated as a pass-through of unknown route.
+     */
+    private void classifyTypedPassThrough(TaskOutputPlan plan, Set<Path> realizedOutputs, Map<Path,Path> stagedInputs) {
+        if( plan.outputPortsByPath == null ) {
+            for( Path source : stagedInputs.values() )
+                plan.exactPassThrough.put(source, source)
+            return
+        }
+
+        for( Path emitted : plan.outputPortsByPath.keySet() ) {
+            if( realizedOutputs.contains(emitted) )
+                continue
+            if( stagedInputs.containsValue(emitted) ) {
+                plan.exactPassThrough.put(emitted, emitted)
+                continue
+            }
+            for( Map.Entry<Path,Path> staged : stagedInputs.entrySet() ) {
+                if( emitted.equals(staged.key) )
+                    plan.exactPassThrough.put(emitted, staged.value)
+                else if( pathTreesOverlap(emitted, staged.key) || pathTreesOverlap(emitted, staged.value) ) {
+                    retainArtifactConservatively(staged.value)
+                    plan.filesystemFallback = true
+                }
+            }
+        }
     }
 
     private Update applyTaskPlan(TaskRun task, Map<Path,Path> stagedInputs, TaskOutputPlan plan) {
@@ -1174,9 +1210,9 @@ final class GcArtifactRegistry {
      * Resolve task output Paths to the top-level process output channels that
      * carry them. A null result means the mapping is not exact for this task.
      */
-    private Map<Path, Set<GcProcessGraph.OutputPort>> outputPortsByPath(TaskRun task, Path workDir) {
+    private Map<Path, Set<GcProcessGraph.OutputPort>> outputPortsByPath(TaskRun task, Path workDir, Collection<Path> stagedSources) {
         if( task.processor.config instanceof ProcessConfigV2 )
-            return typedOutputPortsByPath(task, (ProcessConfigV2)task.processor.config, workDir)
+            return typedOutputPortsByPath(task, (ProcessConfigV2)task.processor.config, workDir, stagedSources)
         if( task.processor.config instanceof ProcessConfigV1 && !task.hasTypedInputsOutputs() )
             return legacyOutputPortsByPath(task, (ProcessConfigV1)task.processor.config, workDir)
         return null
@@ -1228,13 +1264,19 @@ final class GcArtifactRegistry {
 
     /**
      * Typed outputs are resolved values that may nest Paths in collections, maps
-     * and records. Topic values bind straight to their topic channel without
-     * entering task outputs, and one Path can be emitted through both an output
-     * and a topic, so every realized Path of a topic-declaring process also
-     * carries all of its topic ports. A realized Path reached by no port, or a
-     * value whose Paths cannot be enumerated, leaves the mapping inexact.
+     * and records, including staged inputs re-emitted as their upstream Paths.
+     * Topic values bind straight to their topic channel without entering task
+     * outputs, and any realized output or staged input can be emitted through a
+     * topic, so every such Path of a topic-declaring process also carries all of
+     * its topic ports. A realized Path reached by no port, or a value whose Paths
+     * cannot be enumerated, leaves the mapping inexact.
      */
-    private Map<Path, Set<GcProcessGraph.OutputPort>> typedOutputPortsByPath(TaskRun task, ProcessConfigV2 config, Path workDir) {
+    private Map<Path, Set<GcProcessGraph.OutputPort>> typedOutputPortsByPath(
+        TaskRun task,
+        ProcessConfigV2 config,
+        Path workDir,
+        Collection<Path> stagedSources
+    ) {
         final ProcessOutputsDef outputs = config.getOutputs()
         if( outputs == null )
             return null
@@ -1268,6 +1310,10 @@ final class GcArtifactRegistry {
             if( topicPorts.isEmpty() && !result.containsKey(artifact) )
                 return null
             portsFor(result, artifact).addAll(topicPorts)
+        }
+        if( !topicPorts.isEmpty() ) {
+            for( Path source : stagedSources )
+                portsFor(result, source).addAll(topicPorts)
         }
         return result
     }

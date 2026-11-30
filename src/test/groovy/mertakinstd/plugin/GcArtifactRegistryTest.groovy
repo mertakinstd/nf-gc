@@ -15,6 +15,7 @@ import nextflow.script.params.FileOutParam
 import nextflow.script.params.OutputsList
 import nextflow.script.params.v2.ProcessOutput
 import nextflow.script.params.v2.ProcessOutputsDef
+import nextflow.script.params.v2.ProcessTopic
 import nextflow.util.RecordMap
 import spock.lang.Specification
 import spock.lang.TempDir
@@ -293,44 +294,13 @@ class GcArtifactRegistryTest extends Specification {
         given:
         def channel = new DataflowBroadcast()
         def output = Mock(ProcessOutput) { getOutChannel() >> channel }
-        def outputsDef = Mock(ProcessOutputsDef) {
-            getParams() >> [output]
-            getTopics() >> []
-        }
-        def producerConfig = Mock(ProcessConfigV2) { getOutputs() >> outputsDef }
-        def producer = Mock(TaskProcessor) {
-            getName() >> 'TYPED_SOURCE'
-            getConfig() >> producerConfig
-        }
+        def producer = typedProcess('TYPED_SOURCE', [output])
         def consumer = process('TYPED_CONSUMER')
         def port = new GcProcessGraph.OutputPort(producer, channel)
-        def graph = new GcProcessGraph(
-            new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>([(producer): identityProcessSet([consumer]), (consumer): identityProcessSet()]),
-            new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>([(producer): identityProcessSet(), (consumer): identityProcessSet([producer])]),
-            new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>([(producer): new LinkedHashSet<>([port]), (consumer): new LinkedHashSet<GcProcessGraph.OutputPort>()]),
-            new LinkedHashMap<GcProcessGraph.OutputPort,Set<TaskProcessor>>([(port): identityProcessSet([consumer])]),
-            new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>([(producer): new LinkedHashSet<GcProcessGraph.OutputPort>(), (consumer): new LinkedHashSet<>([port])]),
-            new LinkedHashMap<GcProcessGraph.OutputPort,GcProcessGraph.PortRouteKind>([(port): GcProcessGraph.PortRouteKind.DIRECT]),
-            new LinkedHashMap<GcProcessGraph.OutputPort,Set<groovyx.gpars.dataflow.operator.DataflowProcessor>>([(port): Collections.emptySet()]),
-            new LinkedHashSet<GcProcessGraph.OutputPort>()
-        )
-        def registry = new GcArtifactRegistry(graph, null, GcMode.PROCESS)
+        def registry = new GcArtifactRegistry(portGraph([(port): [consumer]]), null, GcMode.PROCESS)
         def workDir = Files.createDirectories(tempDir.resolve("typed-${label}"))
         def artifact = Files.writeString(workDir.resolve('reads.txt'), 'reads')
-        def taskConfig = Mock(TaskConfig) { getPublishDir() >> Collections.emptyList() }
-        def task = Mock(TaskRun) {
-            getProcessor() >> producer
-            getCached() >> false
-            isSuccess() >> true
-            getWorkDir() >> workDir
-            getTargetDir() >> workDir
-            hasTypedInputsOutputs() >> true
-            getOutputs() >> [(output): wrap(artifact)]
-            getOutputFiles() >> [artifact]
-            getInputFilesMap() >> Collections.emptyMap()
-            getConfig() >> taskConfig
-            getName() >> producer.name
-        }
+        def task = successfulTask(producer, workDir, [artifact] as Set<Path>, [:], [(output): wrap(artifact)])
 
         when:
         registry.onTaskComplete(task)
@@ -346,6 +316,61 @@ class GcArtifactRegistryTest extends Specification {
         label    | wrap                                                                   | releasedAtPortClosure
         'record' | { Path p -> new RecordMap([sample: 's1', reads: [p], meta: [id: 1]]) } | true
         'opaque' | { Path p -> new Expando(reads: p) }                                    | false
+    }
+
+    def 'a typed relay keeps its re-emitted upstream Path live until the relayed demand completes'() {
+        given:
+        def sourceOutput = Mock(ProcessOutput) { getOutChannel() >> new DataflowBroadcast() }
+        def relayOutput = Mock(ProcessOutput) { getOutChannel() >> new DataflowBroadcast() }
+        def topic = Mock(ProcessTopic) { getChannel() >> new DataflowBroadcast() }
+        def producer = typedProcess('TYPED_SOURCE', [sourceOutput])
+        def relay = typedProcess('TYPED_RELAY', [relayOutput], viaTopic ? [topic] : [])
+        def reader = typedProcess('TYPED_READER', [])
+        def sourcePort = new GcProcessGraph.OutputPort(producer, sourceOutput.outChannel)
+        def relayPort = new GcProcessGraph.OutputPort(relay, relayOutput.outChannel)
+        def topicPort = new GcProcessGraph.OutputPort(relay, topic.channel)
+        def ports = [(sourcePort): [relay], (relayPort): [reader]]
+        if( viaTopic )
+            ports.put(topicPort, [])
+        def session = Mock(Session) { isSuccess() >> true }
+        def registry = new GcArtifactRegistry(portGraph(ports, [topicPort] as Set), session, GcMode.ARTIFACT)
+
+        def sourceWork = Files.createDirectories(tempDir.resolve("relay-source-${label}"))
+        def source = Files.writeString(sourceWork.resolve('source.txt'), 'source')
+        def sourceTask = successfulTask(producer, sourceWork, [source] as Set<Path>, [:], [(sourceOutput): source])
+
+        /* Nextflow resolves a re-emitted typed input to its upstream Path and
+         * leaves it out of the relay's output files. */
+        def relayWork = Files.createDirectories(tempDir.resolve("relay-${label}"))
+        def relayed = viaTopic ? 'done' : new RecordMap([sample: 's1', reads: [source]])
+        def relayTask = successfulTask(relay, relayWork, [] as Set<Path>, ['source.txt': source], [(relayOutput): relayed])
+
+        def readerWork = Files.createDirectories(tempDir.resolve("relay-reader-${label}"))
+        def readerTask = successfulTask(reader, readerWork, [] as Set<Path>, viaTopic ? [:] : ['source.txt': source])
+
+        when:
+        registry.onTaskComplete(sourceTask)
+        registry.onTaskPending(relayTask)
+        def relayUpdate = registry.onTaskComplete(relayTask)
+
+        then:
+        relayUpdate.deletions.empty
+        Files.exists(source)
+
+        when:
+        registry.onTaskPending(readerTask)
+        def readerUpdate = registry.onTaskComplete(readerTask)
+        def flowDeletions = registry.onFlowComplete()
+
+        then:
+        (readerUpdate.deletions*.path == [source]) == !viaTopic
+        (flowDeletions*.path == [source]) == viaTopic
+        !Files.exists(source)
+
+        where:
+        label    | viaTopic
+        'output' | false
+        'topic'  | true
     }
 
     def 'successful flow completion is a final coarse seal even if process closure was not observed'() {
@@ -594,11 +619,24 @@ class GcArtifactRegistryTest extends Specification {
         }
     }
 
+    private TaskProcessor typedProcess(String name, List<ProcessOutput> outputs, List<ProcessTopic> topics=[]) {
+        def outputsDef = Mock(ProcessOutputsDef) {
+            getParams() >> outputs
+            getTopics() >> topics
+        }
+        def config = Mock(ProcessConfigV2) { getOutputs() >> outputsDef }
+        return Mock(TaskProcessor) {
+            getName() >> name
+            getConfig() >> config
+        }
+    }
+
     private TaskRun successfulTask(
         TaskProcessor process,
         Path workDir,
         Set<Path> outputs,
-        Map<String,Path> inputFiles=Collections.emptyMap()
+        Map<String,Path> inputFiles=Collections.emptyMap(),
+        Map<Object,Object> typedOutputs=Collections.emptyMap()
     ) {
         def config = Mock(TaskConfig) {
             getPublishDir() >> Collections.emptyList()
@@ -610,6 +648,7 @@ class GcArtifactRegistryTest extends Specification {
             getWorkDir() >> workDir
             getTargetDir() >> workDir
             hasTypedInputsOutputs() >> true
+            getOutputs() >> typedOutputs
             getOutputFiles() >> outputs
             getInputFilesMap() >> inputFiles
             getConfig() >> config
@@ -692,6 +731,55 @@ class GcArtifactRegistryTest extends Specification {
             routeKinds,
             runtimeClosure,
             new LinkedHashSet<GcProcessGraph.OutputPort>()
+        )
+    }
+
+    /** Process projection from explicit output ports; global-seal ports are FALLBACK routes. */
+    private static GcProcessGraph portGraph(
+        Map<GcProcessGraph.OutputPort, List<TaskProcessor>> portConsumers,
+        Set<GcProcessGraph.OutputPort> globalSealPorts=[] as Set
+    ) {
+        def consumers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
+        def producers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
+        def outputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
+        def inputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
+        def consumersByPort = new LinkedHashMap<GcProcessGraph.OutputPort,Set<TaskProcessor>>()
+        def routeKinds = new LinkedHashMap<GcProcessGraph.OutputPort,GcProcessGraph.PortRouteKind>()
+        def runtimeClosure = new LinkedHashMap<GcProcessGraph.OutputPort,Set<groovyx.gpars.dataflow.operator.DataflowProcessor>>()
+        def register = { TaskProcessor process ->
+            if( !consumers.containsKey(process) ) {
+                consumers.put(process, identityProcessSet())
+                producers.put(process, identityProcessSet())
+                outputPorts.put(process, new LinkedHashSet<GcProcessGraph.OutputPort>())
+                inputPorts.put(process, new LinkedHashSet<GcProcessGraph.OutputPort>())
+            }
+        }
+
+        portConsumers.each { GcProcessGraph.OutputPort port, List<TaskProcessor> downstream ->
+            register(port.producer)
+            outputPorts.get(port.producer).add(port)
+            consumersByPort.put(port, identityProcessSet(downstream))
+            routeKinds.put(port, globalSealPorts.contains(port)
+                ? GcProcessGraph.PortRouteKind.FALLBACK
+                : downstream.isEmpty() ? GcProcessGraph.PortRouteKind.TERMINAL : GcProcessGraph.PortRouteKind.DIRECT)
+            runtimeClosure.put(port, Collections.emptySet())
+            downstream.each { TaskProcessor consumer ->
+                register(consumer)
+                consumers.get(port.producer).add(consumer)
+                producers.get(consumer).add(port.producer)
+                inputPorts.get(consumer).add(port)
+            }
+        }
+
+        return new GcProcessGraph(
+            consumers,
+            producers,
+            outputPorts,
+            consumersByPort,
+            inputPorts,
+            routeKinds,
+            runtimeClosure,
+            new LinkedHashSet<GcProcessGraph.OutputPort>(globalSealPorts.findAll { consumersByPort.containsKey(it) })
         )
     }
 

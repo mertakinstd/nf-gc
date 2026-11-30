@@ -14,6 +14,20 @@ process TYPED_PRODUCER {
     """
 }
 
+/* A typed output that names its input re-emits the upstream Path itself. */
+process TYPED_RELAY {
+    input:
+    intermediate: Path
+
+    output:
+    relayed: Path = intermediate
+
+    script:
+    """
+    true
+    """
+}
+
 process TYPED_CONSUMER {
     input:
     intermediate: Path
@@ -24,6 +38,20 @@ process TYPED_CONSUMER {
     script:
     """
     cat ${intermediate} > ${intermediate.baseName}.result
+    """
+}
+
+/* Relays each consumer result into the workflow output. */
+process TYPED_RESULT_RELAY {
+    input:
+    result: Path
+
+    output:
+    relayed: Path = result
+
+    script:
+    """
+    true
     """
 }
 
@@ -70,7 +98,7 @@ process TYPED_TOPIC_READER {
 
 workflow {
     main:
-    results = TYPED_CONSUMER(TYPED_PRODUCER(channel.of('s1', 's2')))
+    results = TYPED_RESULT_RELAY(TYPED_CONSUMER(TYPED_RELAY(TYPED_PRODUCER(channel.of('s1', 's2')))))
 
     TYPED_DIRECT_READER(TYPED_TOPIC_SOURCE())
     TYPED_TOPIC_READER(channel.topic('typed_topic').map { source -> source.text.trim() })
