@@ -15,7 +15,6 @@
  */
 package mertakinstd.plugin
 
-import java.nio.file.Path
 import java.util.ArrayDeque
 import java.util.ArrayList
 import java.util.Collection
@@ -42,11 +41,8 @@ import nextflow.script.params.InputsList
 import nextflow.script.params.OutParam
 import nextflow.script.params.OutputsList
 import nextflow.script.params.TupleInParam
-import nextflow.script.params.v2.ProcessInput
-import nextflow.script.params.v2.ProcessInputsDef
 import nextflow.script.params.v2.ProcessOutputsDef
 import nextflow.script.params.v2.ProcessTopic
-import nextflow.script.params.v2.ProcessTupleInput
 
 /**
  * Process projection of Nextflow's workflow DAG plus producer output-port
@@ -557,8 +553,14 @@ final class GcProcessGraph {
         return result
     }
 
+    /**
+     * Typed inputs expose no raw input channel (`ProcessInput.getRawChannel()`
+     * throws on every supported runtime), so an operator-backed route into a
+     * typed process cannot be matched to its input and stays on process-level
+     * closure.
+     */
     private static boolean reservationSafeBoundary(TaskProcessor process, Object channel) {
-        if( process == null || channel == null )
+        if( process == null || channel == null || !(process.config instanceof ProcessConfigV1) )
             return false
         try {
             /* Job arrays may defer TaskPending until the process operator stops;
@@ -566,23 +568,9 @@ final class GcProcessGraph {
              * established fallback path. */
             if( process.config.getArray() > 0 )
                 return false
-
-            final List<? extends InParam> inputs
-            if( process.config instanceof ProcessConfigV1 ) {
-                final InputsList legacy = ((ProcessConfigV1)process.config).getInputs()
-                if( legacy == null || !legacy.ofType(EachInParam).isEmpty() )
-                    return false
-                inputs = legacy
-            }
-            else if( process.config instanceof ProcessConfigV2 ) {
-                final ProcessInputsDef typed = ((ProcessConfigV2)process.config).getInputs()
-                if( typed == null )
-                    return false
-                inputs = typed.getParams()
-            }
-            else {
+            final InputsList inputs = ((ProcessConfigV1)process.config).getInputs()
+            if( inputs == null || !inputs.ofType(EachInParam).isEmpty() )
                 return false
-            }
 
             boolean matched = false
             for( InParam input : inputs ) {
@@ -599,7 +587,6 @@ final class GcProcessGraph {
         }
     }
 
-    /** True when the input stages a concrete Path that TaskPending can reserve. */
     private static boolean containsFileInput(InParam input) {
         if( input instanceof FileInParam )
             return true
@@ -609,19 +596,7 @@ final class GcProcessGraph {
                     return true
             }
         }
-        if( input instanceof ProcessTupleInput ) {
-            for( ProcessInput component : ((ProcessTupleInput)input).getComponents() ) {
-                if( isTypedPathInput(component) )
-                    return true
-            }
-            return false
-        }
-        return input instanceof ProcessInput && isTypedPathInput((ProcessInput)input)
-    }
-
-    private static boolean isTypedPathInput(ProcessInput input) {
-        final Class type = input?.getType()
-        return type != null && Path.isAssignableFrom(type)
+        return false
     }
 
     private static boolean isLeaf(DAG.Vertex vertex, Map<DAG.Vertex,List<DAG.Edge>> outgoing) {
