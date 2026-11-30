@@ -301,16 +301,19 @@ final class GcProcessGraph {
     }
 
     /**
-     * A process input edge without a source vertex is normal for a value
-     * channel (a literal or parameter). A queue channel always has a producer,
-     * so a sourceless queue input means the DAG lost that producer's edge, as
-     * Nextflow 26.04 does for typed process inputs. The lost producer's output
-     * then looks terminal or under-consumed, so no port of such a graph can be
-     * classified before the global flow seal.
+     * A typed process input edge without a source vertex is normal for a value
+     * channel (a literal or parameter). A sourceless typed queue input means the
+     * DAG lost its producer's edge, as Nextflow 26.04 does, unless it reads
+     * `channel.topic(...)` directly, which the DAG cannot tell apart. The lost
+     * producer's output then looks terminal or under-consumed, so no port of
+     * such a graph can be classified before the global flow seal. Untyped
+     * inputs never lose their edges; an untyped direct topic consumer is
+     * sourceless by design, and topic ports wait for the global seal on their own.
      */
     private static boolean hasUnsourcedQueueInput(DAG dag) {
         for( DAG.Edge edge : dag.edges ) {
-            if( edge.from == null && edge.to?.process != null && edge.channel != null && !CH.isValue(edge.channel) )
+            if( edge.from == null && edge.to?.process?.config instanceof ProcessConfigV2
+                    && edge.channel != null && !CH.isValue(edge.channel) )
                 return true
         }
         return false
