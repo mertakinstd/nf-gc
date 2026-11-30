@@ -101,7 +101,7 @@ The GitHub Actions workflow is the release gate:
    git push origin v0.1.0
    ```
 
-A pushed `v*` tag runs the same test job again. The `release` job has `needs: test`, so it cannot publish unless that tag's exact commit passes the full regression suite. The release job also verifies that the tag exactly matches the plugin version before it:
+A pushed `v*` tag runs the same test job again, plus the `nf-core/rnaseq` acceptance workload on Nextflow 26.04.9 and 26.10.7. The `release` job has `needs: [test, rnaseq-acceptance]`, so it cannot publish unless that tag's exact commit passes both the full regression suite and the acceptance workload. The release job also verifies that the tag exactly matches the plugin version before it:
 
 - publishes the immutable plugin artifact to the Nextflow Registry using `NPR_API_KEY`;
 - creates the matching GitHub Release from the corresponding `CHANGELOG.md` section.
