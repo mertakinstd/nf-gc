@@ -72,7 +72,7 @@ reclaiming an eligible Path.
 | artifact | `retains overlapping declared Paths as one conservative physical tree` | Ancestor/descendant outputs are retained together so deleting one declaration cannot corrupt an active consumer, publication, or workflow output; unrelated siblings remain independently collectible. |
 | artifact | `reclaims conditionally unpublished hard-link intermediates at their concrete last-use boundaries` | A hard-link `publishDir` whose `saveAs` rejects an intermediate does not create an artificial publication hold; direct and operator-backed intermediates are reclaimed during the run once their real demand closes, while published siblings remain retained. |
 | artifact | `does not treat a topic file as terminal before its topic demand completes` | A `topic:` output is not reclaimed merely because its normal DAG edge is a leaf; topic demand must complete before reclamation. |
-| artifact | `reclaims a relayed typed intermediate after its downstream consumer completes` | A typed (`nextflow.enable.types`) output that names its input re-emits the upstream Path itself, so the intermediate lives until the relay's downstream consumer completes; on Nextflow 26.10 it is reclaimed during the run, before that sample's next downstream task completes. |
+| artifact | `reclaims a relayed typed intermediate after its downstream consumer completes` | A typed (`nextflow.enable.types`) relay passes its staged intermediate on, so the intermediate lives until the relay's downstream consumer completes; on Nextflow 26.10 it is reclaimed during the run, before that sample's next downstream task completes. |
 | artifact | `retains an upstream typed artifact when its pass-through lineage is a workflow output` | Workflow-output retention follows a typed relay back to the upstream artifact it re-emits. |
 | artifact | `keeps a typed topic file until its topic demand completes` | A typed `topic:` binds its own channel outside the DAG; a Path that also leaves through an ordinary output stays live until the topic demand completes, not merely until the direct reader finishes. |
 | process | `reclaims one-to-one artifacts only after the consumer process terminates` | Process mode uses consumer-process closure rather than individual consumer-task completion. |
@@ -101,15 +101,18 @@ large intermediates: conditional `saveAs`, hard-link publication, direct demand,
 and operator-backed demand. `tests/semantics/topic_lifetime.nf` covers the
 Nextflow `topic:` demand surface that is not represented by an ordinary producer
 DAG edge.
-`tests/semantics/typed_process.nf` covers typed processes, whose inputs,
-outputs and topics use Nextflow's typed declaration model. A typed output that
-names a staged input emits the upstream Path itself rather than a work-directory
-file, so the fixture routes its intermediates and workflow outputs through such
-relays. Nextflow 26.04 drops typed queue-input edges from its DAG, so nf-gc holds
-every Path of such a run until the global flow seal; 26.10 keeps the edges and
-typed intermediates are reclaimed at their concrete consumer boundary. The typed
-contracts assert the version-independent safety and reclamation boundaries, and
-on 26.10 additionally require the concrete route and mid-run reclamation.
+`tests/semantics/typed_process.nf` covers typed processes, whose inputs, outputs
+and topics use Nextflow's typed declaration model. A typed output that names a
+staged input emits the upstream Path itself rather than a work-directory file,
+so the fixture routes its workflow output through such a relay. Nextflow 26.04.0
+cannot hash that Path as a downstream task input and does not publish it as a
+workflow output, so the intermediate relay re-emits its input under the staged
+name and the published-file check skips 26.04.0. Nextflow 26.04 drops typed
+queue-input edges from its DAG, so nf-gc holds every Path of such a run until
+the global flow seal; 26.10 keeps the edges and typed intermediates are
+reclaimed at their concrete consumer boundary. The typed contracts assert the
+version-independent safety and reclamation boundaries, and on 26.10 additionally
+require the concrete route and mid-run reclamation.
 
 Workflow-output cases use small dedicated fixtures because declaring a workflow
 output changes the run-global Nextflow output surface. Keeping those declarations

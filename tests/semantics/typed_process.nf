@@ -14,13 +14,14 @@ process TYPED_PRODUCER {
     """
 }
 
-/* A typed output that names its input re-emits the upstream Path itself. */
+/* Re-emits the staged intermediate under its staged name. Nextflow 26.04.0
+ * cannot hash a re-emitted typed input in a downstream process. */
 process TYPED_RELAY {
     input:
     intermediate: Path
 
     output:
-    relayed: Path = intermediate
+    relayed: Path = file(intermediate.name)
 
     script:
     """
@@ -41,7 +42,9 @@ process TYPED_CONSUMER {
     """
 }
 
-/* Relays each consumer result into the workflow output. */
+/* A typed output that names its input re-emits the upstream Path itself,
+ * here into the workflow output. The sleep keeps its completion after the
+ * intermediate reclaimed when TYPED_CONSUMER completes. */
 process TYPED_RESULT_RELAY {
     input:
     result: Path
@@ -51,7 +54,7 @@ process TYPED_RESULT_RELAY {
 
     script:
     """
-    true
+    sleep 1
     """
 }
 

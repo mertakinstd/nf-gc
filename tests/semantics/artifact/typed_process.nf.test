@@ -62,7 +62,9 @@ nextflow_pipeline {
                 def result = java.nio.file.Path.of(consumerComplete.split('\t', 5)[4]).resolve("${sample}.result")
                 assert !events.any { it == "ARTIFACT_DELETED\tTYPED_CONSUMER\t${result}" }
                 assert java.nio.file.Files.exists(result, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                assert path("$launchDir/results/results/${sample}.result").text == "${sample}\n"
+                // Nextflow 26.04.0 does not publish a re-emitted typed input, with or without nf-gc.
+                if( System.getenv('NXF_VER') != '26.04.0' )
+                    assert path("$launchDir/results/results/${sample}.result").text == "${sample}\n"
             }
         }
     }
