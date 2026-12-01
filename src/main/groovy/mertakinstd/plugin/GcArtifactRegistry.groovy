@@ -42,6 +42,7 @@ import nextflow.Session
 import nextflow.extension.CH
 import nextflow.file.FileHelper
 import nextflow.processor.PublishDir
+import nextflow.processor.TaskPath
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
 import nextflow.script.ProcessConfigV1
@@ -468,15 +469,24 @@ final class GcArtifactRegistry {
             return plan
         }
 
+        /* A typed output can re-emit any input Path, including one that Nextflow
+         * passes unstaged inside a map, record or tuple. */
+        final boolean typed = task.processor.config instanceof ProcessConfigV2
+        final Set<Path> inputSources = new LinkedHashSet<>(stagedInputs.values())
+        if( typed ) {
+            inputSources.addAll(taskReservationSources(task))
+            inputSources.removeAll(stagedInputs.keySet())
+        }
+
         try {
-            plan.outputPortsByPath = outputPortsByPath(task, workDir, stagedInputs.values())
+            plan.outputPortsByPath = outputPortsByPath(task, workDir, inputSources)
         }
         catch( Throwable e ) {
             log.warn "nf-gc could not resolve output-port provenance for task ${task.name}; its outputs and pass-through sources fall back conservatively", e
             plan.outputPortsByPath = null
         }
-        if( task.processor.config instanceof ProcessConfigV2 )
-            classifyTypedPassThrough(plan, realizedOutputs, stagedInputs)
+        if( typed )
+            classifyTypedPassThrough(plan, realizedOutputs, stagedInputs, inputSources)
 
         if( !workflowOutputPorts.isEmpty() ) {
             if( plan.outputPortsByPath == null ) {
@@ -522,17 +532,24 @@ final class GcArtifactRegistry {
     }
 
     /**
-     * A typed output or topic can re-emit a staged input as its upstream Path, or
-     * as a Path derived from its staged name, without adding it to the task's
-     * output files. Such a Path is the same artifact flowing on: an exact source
-     * extends that source's demand like any pass-through, and a Path inside or
-     * around a staged tree retains that source conservatively. Without an exact
-     * output mapping any staged input may have been re-emitted, so every source
-     * is treated as a pass-through of unknown route.
+     * A typed output or topic can re-emit an input as its upstream Path, or a
+     * staged input as a Path derived from its staged name, without adding it to
+     * the task's output files. Input sources are the staged sources plus the
+     * Paths Nextflow passes unstaged in task inputs. Such a Path is the same
+     * artifact flowing on: an exact source extends that source's demand like any
+     * pass-through, and a Path inside or around an input tree retains that
+     * source conservatively. Without an exact output mapping any input may have
+     * been re-emitted, so every source is treated as a pass-through of unknown
+     * route.
      */
-    private void classifyTypedPassThrough(TaskOutputPlan plan, Set<Path> realizedOutputs, Map<Path,Path> stagedInputs) {
+    private void classifyTypedPassThrough(
+        TaskOutputPlan plan,
+        Set<Path> realizedOutputs,
+        Map<Path,Path> stagedInputs,
+        Set<Path> inputSources
+    ) {
         if( plan.outputPortsByPath == null ) {
-            for( Path source : stagedInputs.values() )
+            for( Path source : inputSources )
                 plan.exactPassThrough.put(source, source)
             return
         }
@@ -540,15 +557,21 @@ final class GcArtifactRegistry {
         for( Path emitted : plan.outputPortsByPath.keySet() ) {
             if( realizedOutputs.contains(emitted) )
                 continue
-            if( stagedInputs.containsValue(emitted) ) {
+            if( inputSources.contains(emitted) ) {
                 plan.exactPassThrough.put(emitted, emitted)
                 continue
             }
             for( Map.Entry<Path,Path> staged : stagedInputs.entrySet() ) {
                 if( emitted.equals(staged.key) )
                     plan.exactPassThrough.put(emitted, staged.value)
-                else if( pathTreesOverlap(emitted, staged.key) || pathTreesOverlap(emitted, staged.value) ) {
+                else if( pathTreesOverlap(emitted, staged.key) ) {
                     retainArtifactConservatively(staged.value)
+                    plan.filesystemFallback = true
+                }
+            }
+            for( Path source : inputSources ) {
+                if( pathTreesOverlap(emitted, source) ) {
+                    retainArtifactConservatively(source)
                     plan.filesystemFallback = true
                 }
             }
@@ -1210,9 +1233,9 @@ final class GcArtifactRegistry {
      * Resolve task output Paths to the top-level process output channels that
      * carry them. A null result means the mapping is not exact for this task.
      */
-    private Map<Path, Set<GcProcessGraph.OutputPort>> outputPortsByPath(TaskRun task, Path workDir, Collection<Path> stagedSources) {
+    private Map<Path, Set<GcProcessGraph.OutputPort>> outputPortsByPath(TaskRun task, Path workDir, Collection<Path> inputSources) {
         if( task.processor.config instanceof ProcessConfigV2 )
-            return typedOutputPortsByPath(task, (ProcessConfigV2)task.processor.config, workDir, stagedSources)
+            return typedOutputPortsByPath(task, (ProcessConfigV2)task.processor.config, workDir, inputSources)
         if( task.processor.config instanceof ProcessConfigV1 && !task.hasTypedInputsOutputs() )
             return legacyOutputPortsByPath(task, (ProcessConfigV1)task.processor.config, workDir)
         return null
@@ -1266,7 +1289,7 @@ final class GcArtifactRegistry {
      * Typed outputs are resolved values that may nest Paths in collections, maps
      * and records, including staged inputs re-emitted as their upstream Paths.
      * Topic values bind straight to their topic channel without entering task
-     * outputs, and any realized output or staged input can be emitted through a
+     * outputs, and any realized output or input Path can be emitted through a
      * topic, so every such Path of a topic-declaring process also carries all of
      * its topic ports. A realized Path reached by no port, or a value whose Paths
      * cannot be enumerated, leaves the mapping inexact.
@@ -1275,7 +1298,7 @@ final class GcArtifactRegistry {
         TaskRun task,
         ProcessConfigV2 config,
         Path workDir,
-        Collection<Path> stagedSources
+        Collection<Path> inputSources
     ) {
         final ProcessOutputsDef outputs = config.getOutputs()
         if( outputs == null )
@@ -1312,7 +1335,7 @@ final class GcArtifactRegistry {
             portsFor(result, artifact).addAll(topicPorts)
         }
         if( !topicPorts.isEmpty() ) {
-            for( Path source : stagedSources )
+            for( Path source : inputSources )
                 portsFor(result, source).addAll(topicPorts)
         }
         return result
@@ -1835,9 +1858,13 @@ final class GcArtifactRegistry {
         return new Update(process, tracked, held, deletions, keepReason)
     }
 
+    /* Nextflow 26.04.0 can hand a staged input over as a TaskPath, which has no
+     * absolute form; its real path is the upstream Path it wraps. */
     private static Path normalize(Path path, Path base) {
         if( path == null )
             return null
+        if( path instanceof TaskPath )
+            path = ((TaskPath)path).toRealPath()
         final Path resolved = !path.isAbsolute() && base != null ? base.resolve(path) : path
         return resolved.toAbsolutePath().normalize()
     }

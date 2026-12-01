@@ -7,6 +7,7 @@ import java.util.function.BiConsumer
 import groovyx.gpars.dataflow.DataflowBroadcast
 import nextflow.Session
 import nextflow.processor.TaskConfig
+import nextflow.processor.TaskPath
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
 import nextflow.script.ProcessConfigV1
@@ -339,11 +340,15 @@ class GcArtifactRegistryTest extends Specification {
         def source = Files.writeString(sourceWork.resolve('source.txt'), 'source')
         def sourceTask = successfulTask(producer, sourceWork, [source] as Set<Path>, [:], [(sourceOutput): source])
 
-        /* Nextflow resolves a re-emitted typed input to its upstream Path and
-         * leaves it out of the relay's output files. */
+        /* Nextflow resolves a re-emitted typed input to its upstream Path, or on
+         * 26.04.0 to a TaskPath wrapping it, and leaves it out of the relay's
+         * output files. A Path inside a map or record input is not staged and
+         * reaches the relay only through its task inputs. */
         def relayWork = Files.createDirectories(tempDir.resolve("relay-${label}"))
-        def relayed = viaTopic ? 'done' : new RecordMap([sample: 's1', reads: [source]])
-        def relayTask = successfulTask(relay, relayWork, [] as Set<Path>, ['source.txt': source], [(relayOutput): relayed])
+        def relayTask = successfulTask(relay, relayWork, [] as Set<Path>,
+            staged ? ['source.txt': source] : [:],
+            [(relayOutput): relayed(source)],
+            staged ? [:] : [meta: new RecordMap([sample: 's1', reads: source])])
 
         def readerWork = Files.createDirectories(tempDir.resolve("relay-reader-${label}"))
         def readerTask = successfulTask(reader, readerWork, [] as Set<Path>, viaTopic ? [:] : ['source.txt': source])
@@ -368,9 +373,11 @@ class GcArtifactRegistryTest extends Specification {
         !Files.exists(source)
 
         where:
-        label    | viaTopic
-        'output' | false
-        'topic'  | true
+        label      | viaTopic | staged | relayed
+        'output'   | false    | true   | { Path p -> new RecordMap([sample: 's1', reads: [p]]) }
+        'topic'    | true     | true   | { Path p -> 'done' }
+        'TaskPath' | false    | true   | { Path p -> new TaskPath(p, 'source.txt') }
+        'unstaged' | false    | false  | { Path p -> new RecordMap([sample: 's1', reads: [p]]) }
     }
 
     def 'successful flow completion is a final coarse seal even if process closure was not observed'() {
@@ -636,7 +643,8 @@ class GcArtifactRegistryTest extends Specification {
         Path workDir,
         Set<Path> outputs,
         Map<String,Path> inputFiles=Collections.emptyMap(),
-        Map<Object,Object> typedOutputs=Collections.emptyMap()
+        Map<Object,Object> typedOutputs=Collections.emptyMap(),
+        Map<Object,Object> inputs=Collections.emptyMap()
     ) {
         def config = Mock(TaskConfig) {
             getPublishDir() >> Collections.emptyList()
@@ -651,6 +659,7 @@ class GcArtifactRegistryTest extends Specification {
             getOutputs() >> typedOutputs
             getOutputFiles() >> outputs
             getInputFilesMap() >> inputFiles
+            getInputs() >> inputs
             getConfig() >> config
             getName() >> process.name
         }

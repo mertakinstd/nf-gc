@@ -7,13 +7,13 @@ All notable changes to `nf-gc` are documented in this file.
 ### Added
 
 - Added support for Nextflow 26.10. Workflow outputs are resolved from `Session.getOutputs()` on 26.04 and from the entry workflow on 26.10; when neither surface resolves, task outputs are kept.
-- Added typed-process (`nextflow.enable.types`) support: typed inputs, outputs, nested `Path` values in collections and records, staged inputs re-emitted as their upstream `Path`, and typed `topic:` declarations map to the same concrete-Path ownership, retention, and reclamation model.
+- Added typed-process (`nextflow.enable.types`) support: typed inputs, outputs, nested `Path` values in collections and records, input Paths re-emitted as their upstream `Path` (staged ones, Nextflow 26.04.0 task paths, and unstaged ones carried in maps, records and tuples), and typed `topic:` declarations map to the same concrete-Path ownership, retention, and reclamation model.
 - Added typed-process semantic contracts for both clocks and a test matrix over Nextflow `26.04.0`, `26.04.9`, and `26.10.7` with checksum-verified repository-local runtimes.
 
 ### Changed
 
 - On Nextflow 26.04, whose DAG omits typed queue-input edges, a run with such an input holds every candidate Path until the successful global flow seal.
-- A typed process that declares a `topic:` may re-emit any staged input through it, so its staged inputs are held until the successful global flow seal.
+- A typed process that declares a `topic:` may re-emit any input Path through it, so its input Paths are held until the successful global flow seal.
 - The default development runtime is Nextflow `26.10.7`; the plugin still compiles against and requires `26.04.0`.
 - The `nf-core/rnaseq` acceptance workload runs on Nextflow `26.10.7` for pull requests and on `26.04.9` and `26.10.7` for release tags; releases require both the test matrix and acceptance to pass.
 
