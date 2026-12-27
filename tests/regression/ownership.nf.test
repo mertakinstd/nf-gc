@@ -82,7 +82,7 @@ nextflow_pipeline {
     }
 
 
-    test("preserves an upstream artifact through a copy-staged pass-through relay until downstream process closure") {
+    test("preserves an upstream artifact through a copy-staged pass-through relay until downstream consumption completes") {
         when {
             params {
                 scenario = 'passthrough_stage_copy'
@@ -91,6 +91,11 @@ nextflow_pipeline {
         then {
             assert workflow.success
             def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def mode = events.find { it.startsWith('GC_MODE\t') }?.split('\t', 2)?.getAt(1)
+            def readLateComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE'
+            }
             def producerClosed = events.findIndexOf { it == 'DEPENDENCY_CLOSED\tGENERATED_SOURCE' }
             def downstreamClosed = events.findIndexOf { it == 'DEPENDENCY_CLOSED\tREAD_LATE' }
             def relayClosed = events.findIndexOf { it == 'DEPENDENCY_CLOSED\tPASSTHROUGH_STAGE_COPY' }
@@ -98,10 +103,14 @@ nextflow_pipeline {
             assert events.any { it.startsWith('ARTIFACT_TRACKED\tGENERATED_SOURCE\t') }
             assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPASSTHROUGH_STAGE_COPY\t') }
             assert !events.any { it.startsWith('ARTIFACT_DELETED\tPASSTHROUGH_STAGE_COPY\t') }
-            assert downstreamClosed > producerClosed
-            assert relayClosed >= downstreamClosed
-            assert deleted > downstreamClosed
-            assert deleted > relayClosed
+            assert readLateComplete >= 0
+            assert deleted > readLateComplete
+            if( mode == 'process' ) {
+                assert downstreamClosed > producerClosed
+                assert relayClosed >= downstreamClosed
+                assert deleted > downstreamClosed
+                assert deleted > relayClosed
+            }
             def deletedPath = events[deleted].split('\t', 3)[2]
             assert !java.nio.file.Files.exists(path(deletedPath), java.nio.file.LinkOption.NOFOLLOW_LINKS)
         }
@@ -144,28 +153,7 @@ nextflow_pipeline {
         }
     }
 
-    test("does not acquire a declared descendant reached through a task-created symlink in process mode") {
-        when {
-            params {
-                scenario = 'symlink_ancestor_descendant'
-                external_path = "$launchDir/external/symlink-tree"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            def externalItem = path("${params.external_path}/item.txt")
-            assert externalItem.exists()
-            assert externalItem.text == 'external-symlink-descendant\n'
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tSYMLINK_ANCESTOR_DESCENDANT\t') && it.endsWith('/alias/item.txt') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tSYMLINK_ANCESTOR_DESCENDANT\t') && it.endsWith('/alias/item.txt') }
-            assert events.any { it.startsWith('ARTIFACT_DELETED\tSYMLINK_ANCESTOR_DESCENDANT\t') && it.endsWith('/independent.txt') }
-        }
-    }
-
-    test("does not acquire a declared descendant reached through a task-created symlink in artifact mode") {
-        config "tests/config/gc_mode_artifact.config"
-
+    test("does not acquire a declared descendant reached through a task-created symlink") {
         when {
             params {
                 scenario = 'symlink_ancestor_descendant'
@@ -351,8 +339,6 @@ nextflow_pipeline {
 
 
     test("falls back when an operator erases concrete Path provenance") {
-        config "tests/config/gc_mode_artifact.config"
-
         when {
             params {
                 scenario = 'opaque_path_alias'
@@ -379,7 +365,7 @@ nextflow_pipeline {
         }
     }
 
-    test("holds an exact terminal pass-through source until relay process closure in process mode") {
+    test("holds an exact terminal pass-through source until relay completion or process closure") {
         when {
             params {
                 scenario = 'passthrough_terminal_ownership'
@@ -388,27 +374,36 @@ nextflow_pipeline {
         then {
             assert workflow.success
             def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def mode = events.find { it.startsWith('GC_MODE\t') }?.split('\t', 2)?.getAt(1)
             def sourceComplete = events.find { line ->
                 def f = line.split('\t', 5)
                 f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'GENERATED_SOURCE'
             }
+            def relayComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'PASSTHROUGH_DEFAULT'
+            }
             assert sourceComplete != null
+            assert relayComplete >= 0
             def source = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source.txt')
             def relayTerminated = events.findIndexOf { it == 'PROCESS_TERMINATE\tPASSTHROUGH_DEFAULT' }
             def relayClosed = events.findIndexOf { it == 'DEPENDENCY_CLOSED\tPASSTHROUGH_DEFAULT' }
             def deleted = events.findIndexOf { it == "ARTIFACT_DELETED\tGENERATED_SOURCE\t${source}" }
             def flowComplete = events.findIndexOf { it == 'FLOW_COMPLETE' }
-            assert relayTerminated >= 0
-            assert relayClosed > relayTerminated
-            assert deleted > relayClosed
+            assert deleted > relayComplete
+            if( mode == 'process' ) {
+                assert relayTerminated >= 0
+                assert relayClosed > relayTerminated
+                assert deleted > relayClosed
+            }
             assert deleted < flowComplete
+            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPASSTHROUGH_DEFAULT\t') }
+            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPASSTHROUGH_DEFAULT\t') }
             assert !java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
         }
     }
 
     test("retains an upstream directory when a relay re-emits only a staged descendant") {
-        config "tests/config/gc_mode_artifact.config"
-
         when {
             params {
                 scenario = 'nested_generated_reemit'
@@ -432,27 +427,7 @@ nextflow_pipeline {
     }
 
 
-    test("does not acquire a staged directory descendant as an owned artifact in process mode") {
-        when {
-            params {
-                scenario = 'nested_external_reemit'
-                external_path = "$launchDir/external/bundle"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            def externalItem = path("${params.external_path}/item.txt")
-            assert externalItem.exists()
-            assert externalItem.text == 'external-nested\n'
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tNESTED_EXTERNAL_REEMIT\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tNESTED_EXTERNAL_REEMIT\t') }
-        }
-    }
-
-    test("does not acquire a staged directory descendant as an owned artifact in artifact mode") {
-        config "tests/config/gc_mode_artifact.config"
-
+    test("does not acquire a staged directory descendant as an owned artifact") {
         when {
             params {
                 scenario = 'nested_external_reemit'

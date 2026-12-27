@@ -75,6 +75,7 @@ jobs:
           set -euo pipefail
           source scripts/env.sh
           nf-test test tests --verbose
+          nf-test test tests/regression --profile process --verbose
 
   rnaseq-acceptance:
     name: nf-core/rnaseq acceptance

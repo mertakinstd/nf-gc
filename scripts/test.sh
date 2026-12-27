@@ -24,7 +24,9 @@ for version in "${versions[@]}"; do
     (
         export NF_GC_NEXTFLOW_VERSION="$version"
         source "$ROOT/scripts/env.sh"
-        printf '[nf-gc test] nf-test on Nextflow %s\n' "$version"
+        printf '[nf-gc test] nf-test (default + semantic modes) on Nextflow %s\n' "$version"
         nf-test test tests --verbose
+        printf '[nf-gc test] nf-test (regression in process mode) on Nextflow %s\n' "$version"
+        nf-test test tests/regression --profile process --verbose
     )
 done

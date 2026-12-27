@@ -12,7 +12,7 @@ nextflow_pipeline {
         then {
             assert workflow.success
             def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.count { it == 'GC_MODE\tprocess' } == 1
+            assert events.count { it == 'GC_MODE\tartifact' || it == 'GC_MODE\tprocess' } == 1
             def created = events.findAll { it.startsWith('PROCESS_CREATE\t') }.collect { it.split('\t')[1] }
             assert created.contains('INNER:WORK_A')
             assert created.contains('INNER:INNER_SINK')
@@ -43,7 +43,7 @@ nextflow_pipeline {
             assert workflow.success
             assert workflow.trace.tasks().size() == 0
             def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.count { it == 'GC_MODE\tprocess' } == 1
+            assert events.count { it == 'GC_MODE\tartifact' || it == 'GC_MODE\tprocess' } == 1
             assert events.contains('GRAPH_EDGE\tZERO_TASK\tZERO_SINK')
             assert events.count { it == 'DEPENDENCY_CLOSED\tZERO_TASK' } == 1
             assert events.count { it == 'DEPENDENCY_CLOSED\tZERO_SINK' } == 1

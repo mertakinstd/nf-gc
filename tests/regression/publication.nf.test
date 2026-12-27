@@ -348,9 +348,7 @@ nextflow_pipeline {
         }
     }
 
-    test("retains a declared symlink alias and its backing declared tree in artifact mode") {
-        config "tests/config/gc_mode_artifact.config"
-
+    test("retains a declared symlink alias and its backing declared tree") {
         when {
             params {
                 scenario = 'symlink_alias_publish_tree'
@@ -383,32 +381,7 @@ nextflow_pipeline {
     }
 
 
-    test("retains an upstream backing artifact for a published symlink output in process mode") {
-        when {
-            params {
-                scenario = 'symlink_backing_publish'
-                publish_dir = "$launchDir/symlink-backing-published"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            def sourceComplete = events.find { line ->
-                def f = line.split('\t', 5)
-                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SYMLINK_BACKING_SOURCE'
-            }
-            assert sourceComplete != null
-
-            def sourceDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source-dir')
-            assert java.nio.file.Files.exists(sourceDir.resolve('item.txt'), java.nio.file.LinkOption.NOFOLLOW_LINKS)
-            assert !events.any { it == "ARTIFACT_DELETED\tSYMLINK_BACKING_SOURCE\t${sourceDir}" }
-            assert path("$launchDir/symlink-backing-published/alias/item.txt").exists()
-        }
-    }
-
-    test("retains an upstream backing artifact for a published symlink output in artifact mode") {
-        config "tests/config/gc_mode_artifact.config"
-
+    test("retains an upstream backing artifact for a published symlink output") {
         when {
             params {
                 scenario = 'symlink_backing_publish'

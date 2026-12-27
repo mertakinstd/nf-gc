@@ -138,7 +138,10 @@ integration regressions rather than the normal liveness policy. This includes:
 - retained exact pass-through outputs whose physical storage is still owned by an upstream task.
 
 A normal lifecycle topology should not be duplicated in regression merely to
-restate the process or artifact policy.
+restate the process or artifact policy. Every regression case runs twice without
+duplicating test files: once under the unconfigured default (`artifact`) mode
+via `tests/nextflow.config`, and once under `process` mode via
+`--profile process`.
 
 ### Deterministic unit tests
 
