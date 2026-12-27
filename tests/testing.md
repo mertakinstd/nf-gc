@@ -292,9 +292,8 @@ unaffected regression and unit contracts agree with the implementation.
 
 ## Third-party acceptance
 
-Pull requests that change runtime, build, test, or acceptance surfaces also run a
-pinned `nf-core/rnaseq` 3.26.0 acceptance workload against Nextflow 26.10.7;
-release tags run it against both 26.04.9 and 26.10.7. The
+Release tags and manual workflow dispatches run a pinned `nf-core/rnaseq` 3.26.0
+acceptance workload against Nextflow 26.04.9 and 26.10.7. The
 acceptance job executes three representative combinations in one runner so the
 nf-core checkout and Docker cache are shared:
 

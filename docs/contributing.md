@@ -91,8 +91,8 @@ Public releases are tag-driven. The plugin version in `build.gradle` is paired w
 The GitHub Actions workflow is the release gate:
 
 1. Update `version` in `build.gradle` and add the release notes to `CHANGELOG.md`.
-2. Run `./scripts/test.sh` locally.
-3. Commit and push the release candidate, then wait for the `test` job to pass on that exact commit.
+2. Run `./scripts/test.sh 26.04.0 26.04.9 26.10.7` locally.
+3. Commit and push the release candidate (optionally run the `CI` workflow manually via `workflow_dispatch` on that commit).
 4. Confirm that the plugin claim is ready in the Nextflow Registry and that the repository Actions secret `NPR_API_KEY` is configured.
 5. Tag the tested commit and push the tag, for example:
 
@@ -101,7 +101,7 @@ The GitHub Actions workflow is the release gate:
    git push origin v0.1.0
    ```
 
-A pushed `v*` tag runs the same test job again, plus the `nf-core/rnaseq` acceptance workload on Nextflow 26.04.9 and 26.10.7. The `release` job has `needs: [test, rnaseq-acceptance]`, so it cannot publish unless that tag's exact commit passes both the full regression suite and the acceptance workload. The release job also verifies that the tag exactly matches the plugin version before it:
+A pushed `v*` tag runs the full `test` matrix plus the `nf-core/rnaseq` acceptance workload on Nextflow 26.04.9 and 26.10.7. The `release` job has `needs: [test, rnaseq-acceptance]`, so it cannot publish unless that tag's exact commit passes both the full regression suite and the acceptance workload. The release job also verifies that the tag exactly matches the plugin version before it:
 
 - publishes the immutable plugin artifact to the Nextflow Registry using `NPR_API_KEY`;
 - creates the matching GitHub Release from the corresponding `CHANGELOG.md` section.

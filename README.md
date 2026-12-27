@@ -75,7 +75,7 @@ Ownership or retention uncertainty means KEEP. Liveness uncertainty means WAIT a
 
 ## Validation
 
-The repository has deterministic semantic tests for both clocks, regression tests for ownership/publication/filesystem safety, and a pinned `nf-core/rnaseq 3.26.0` acceptance workload, run against Nextflow `26.10.7` for pull requests and against `26.04.9` and `26.10.7` for release tags. The acceptance matrix runs `process + link`, `artifact + link`, and `artifact + copy`, requires the same eventual reclaim set across policies, and verifies that artifact mode retains a real mid-run timing advantage without damaging published results.
+The repository has deterministic semantic tests for both clocks, regression tests for ownership/publication/filesystem safety, and a pinned `nf-core/rnaseq 3.26.0` acceptance workload, run against Nextflow `26.04.9` and `26.10.7` on release tags and manual workflow dispatch. The acceptance matrix runs `process + link`, `artifact + link`, and `artifact + copy`, requires the same eventual reclaim set across policies, and verifies that artifact mode retains a real mid-run timing advantage without damaging published results.
 
 For repository development:
 
