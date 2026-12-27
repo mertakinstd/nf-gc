@@ -209,39 +209,9 @@ class GcArtifactRegistryTest extends Specification {
         def fastConsumer = process('FAST')
         def slowConsumer = process('SLOW')
 
-        def consumers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
-        def producers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
-        [producer, fastConsumer, slowConsumer].each { process ->
-            consumers.put(process, identityProcessSet())
-            producers.put(process, identityProcessSet())
-        }
-        consumers.get(producer).addAll([fastConsumer, slowConsumer])
-        producers.get(fastConsumer).add(producer)
-        producers.get(slowConsumer).add(producer)
-
         def fastPort = new GcProcessGraph.OutputPort(producer, fastChannel)
         def slowPort = new GcProcessGraph.OutputPort(producer, slowChannel)
-        def outputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
-        outputPorts.put(producer, new LinkedHashSet<GcProcessGraph.OutputPort>([fastPort, slowPort]))
-        outputPorts.put(fastConsumer, new LinkedHashSet<GcProcessGraph.OutputPort>())
-        outputPorts.put(slowConsumer, new LinkedHashSet<GcProcessGraph.OutputPort>())
-        def consumersByPort = new LinkedHashMap<GcProcessGraph.OutputPort,Set<TaskProcessor>>()
-        consumersByPort.put(fastPort, identityProcessSet([fastConsumer]))
-        consumersByPort.put(slowPort, identityProcessSet([slowConsumer]))
-        def inputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
-        inputPorts.put(producer, new LinkedHashSet<GcProcessGraph.OutputPort>())
-        inputPorts.put(fastConsumer, new LinkedHashSet<GcProcessGraph.OutputPort>([fastPort]))
-        inputPorts.put(slowConsumer, new LinkedHashSet<GcProcessGraph.OutputPort>([slowPort]))
-        def routeKinds = new LinkedHashMap<GcProcessGraph.OutputPort,GcProcessGraph.PortRouteKind>()
-        routeKinds.put(fastPort, GcProcessGraph.PortRouteKind.DIRECT)
-        routeKinds.put(slowPort, GcProcessGraph.PortRouteKind.DIRECT)
-        def runtimeClosure = new LinkedHashMap<GcProcessGraph.OutputPort,Set<groovyx.gpars.dataflow.operator.DataflowProcessor>>()
-        runtimeClosure.put(fastPort, Collections.emptySet())
-        runtimeClosure.put(slowPort, Collections.emptySet())
-        def graph = new GcProcessGraph(
-            consumers, producers, outputPorts, consumersByPort, inputPorts,
-            routeKinds, runtimeClosure, new LinkedHashSet<GcProcessGraph.OutputPort>()
-        )
+        def graph = portGraph([(fastPort): [fastConsumer], (slowPort): [slowConsumer]])
         def trace = []
         def traceSink = { String event, String detail ->
             trace.add("${event}\t${detail}".toString())
@@ -685,62 +655,23 @@ class GcArtifactRegistryTest extends Specification {
     }
 
     private static GcProcessGraph graph(List<List<TaskProcessor>> edges) {
-        def consumers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
-        def producers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
-
+        def downstreamByProducer = new IdentityHashMap<TaskProcessor, List<TaskProcessor>>()
         edges.flatten().each { TaskProcessor process ->
-            if( !consumers.containsKey(process) ) {
-                consumers.put(process, identityProcessSet())
-                producers.put(process, identityProcessSet())
-            }
+            downstreamByProducer.computeIfAbsent(process) { [] }
         }
-
         edges.each { pair ->
-            def producer = pair[0]
-            def consumer = pair[1]
-            consumers.get(producer).add(consumer)
-            producers.get(consumer).add(producer)
+            downstreamByProducer.get(pair[0]).add(pair[1])
         }
 
         /* Unit tests construct the process projection directly rather than through
          * a real Nextflow DAG. Give each synthetic producer one output port so the
          * coarse lifecycle boundary matches the represented process edge instead
          * of looking like declaration-opaque global demand. */
-        def outputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
-        def consumersByPort = new LinkedHashMap<GcProcessGraph.OutputPort,Set<TaskProcessor>>()
-        def inputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
-        def routeKinds = new LinkedHashMap<GcProcessGraph.OutputPort,GcProcessGraph.PortRouteKind>()
-        def runtimeClosure = new LinkedHashMap<GcProcessGraph.OutputPort,Set<groovyx.gpars.dataflow.operator.DataflowProcessor>>()
-
-        consumers.keySet().each { TaskProcessor process ->
-            outputPorts.put(process, new LinkedHashSet<GcProcessGraph.OutputPort>())
-            inputPorts.put(process, new LinkedHashSet<GcProcessGraph.OutputPort>())
+        def portConsumers = new LinkedHashMap<GcProcessGraph.OutputPort, List<TaskProcessor>>()
+        downstreamByProducer.each { TaskProcessor producer, List<TaskProcessor> downstream ->
+            portConsumers.put(new GcProcessGraph.OutputPort(producer, new Object()), downstream)
         }
-
-        consumers.each { TaskProcessor producer, Set<TaskProcessor> downstream ->
-            def port = new GcProcessGraph.OutputPort(producer, new Object())
-            outputPorts.get(producer).add(port)
-            consumersByPort.put(port, downstream)
-            routeKinds.put(
-                port,
-                downstream.isEmpty()
-                    ? GcProcessGraph.PortRouteKind.TERMINAL
-                    : GcProcessGraph.PortRouteKind.DIRECT
-            )
-            runtimeClosure.put(port, Collections.emptySet())
-            downstream.each { TaskProcessor consumer -> inputPorts.get(consumer).add(port) }
-        }
-
-        return new GcProcessGraph(
-            consumers,
-            producers,
-            outputPorts,
-            consumersByPort,
-            inputPorts,
-            routeKinds,
-            runtimeClosure,
-            new LinkedHashSet<GcProcessGraph.OutputPort>()
-        )
+        return portGraph(portConsumers)
     }
 
     /** Process projection from explicit output ports; global-seal ports are FALLBACK routes. */
@@ -793,33 +724,8 @@ class GcArtifactRegistryTest extends Specification {
     }
 
     private static GcProcessGraph globalSealGraph(TaskProcessor process) {
-        def consumers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
-        def producers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
-        consumers.put(process, identityProcessSet())
-        producers.put(process, identityProcessSet())
-
         def port = new GcProcessGraph.OutputPort(process, new Object())
-        def outputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
-        outputPorts.put(process, new LinkedHashSet<GcProcessGraph.OutputPort>([port]))
-        def consumersByPort = new LinkedHashMap<GcProcessGraph.OutputPort,Set<TaskProcessor>>()
-        consumersByPort.put(port, identityProcessSet())
-        def inputPorts = new IdentityHashMap<TaskProcessor,Set<GcProcessGraph.OutputPort>>()
-        inputPorts.put(process, new LinkedHashSet<GcProcessGraph.OutputPort>())
-        def routeKinds = new LinkedHashMap<GcProcessGraph.OutputPort,GcProcessGraph.PortRouteKind>()
-        routeKinds.put(port, GcProcessGraph.PortRouteKind.FALLBACK)
-        def runtimeClosure = new LinkedHashMap<GcProcessGraph.OutputPort,Set<groovyx.gpars.dataflow.operator.DataflowProcessor>>()
-        runtimeClosure.put(port, Collections.emptySet())
-
-        return new GcProcessGraph(
-            consumers,
-            producers,
-            outputPorts,
-            consumersByPort,
-            inputPorts,
-            routeKinds,
-            runtimeClosure,
-            new LinkedHashSet<GcProcessGraph.OutputPort>([port])
-        )
+        return portGraph([(port): []], [port] as Set)
     }
 
 
