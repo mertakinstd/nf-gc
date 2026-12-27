@@ -35,6 +35,7 @@ fi
 export JAVA_HOME="$NF_GC_JAVA_HOME"
 export NXF_VER="$NF_GC_NEXTFLOW_VERSION"
 export NXF_HOME="$NF_GC_ROOT/.nxf"
+export NXF_DISABLE_CHECK_LATEST=true
 
 # Drop any runtime directory from an earlier source so the selection switches.
 _nf_gc_path=""

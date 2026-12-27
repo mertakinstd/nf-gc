@@ -70,6 +70,9 @@ jobs:
       - name: Run nf-test
         env:
           NF_GC_NEXTFLOW_VERSION: ${{ matrix.nextflow }}
+          NXF_DISABLE_CHECK_LATEST: "true"
+          NXF_OFFLINE: "true"
+          NXF_OPTS: "-XX:TieredStopAtLevel=1 -XX:+UseSerialGC"
         shell: bash
         run: |
           set -euo pipefail
