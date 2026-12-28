@@ -17,12 +17,12 @@ source scripts/env.sh
 The bootstrap installs the following under `.tools/`:
 
 - Eclipse Temurin JDK `21.0.12+8`
-- Nextflow `26.04.0`, `26.04.9`, and `26.10.7`, each in `.tools/nextflow-<version>/`
+- Nextflow `26.04.0`, `26.04.9`, and `26.10.9`, each in `.tools/nextflow-<version>/`
 - nf-test `0.9.5`
 
 Downloads are checksum-verified. `./scripts/bootstrap-dev.sh 26.04.0` installs only the named Nextflow versions.
 
-`nf-gc` requires Nextflow `26.04.0` or newer, is compiled against `26.04.0`, and is tested on `26.04.0`, `26.04.9`, and `26.10.7`. `scripts/env.sh` sets `JAVA_HOME`, puts the selected Nextflow runtime and the repo-local tools on `PATH`, sets `NXF_VER` to the selected version, and uses the repo-local `.nxf/` directory as `NXF_HOME`. The default runtime is `26.10.7`; select another with `NF_GC_NEXTFLOW_VERSION`:
+`nf-gc` requires Nextflow `26.04.0` or newer, is compiled against `26.04.0`, and is tested on `26.04.0`, `26.04.9`, and `26.10.9`. `scripts/env.sh` sets `JAVA_HOME`, puts the selected Nextflow runtime and the repo-local tools on `PATH`, sets `NXF_VER` to the selected version, and uses the repo-local `.nxf/` directory as `NXF_HOME`. The default runtime is `26.10.9`; select another with `NF_GC_NEXTFLOW_VERSION`:
 
 ```bash
 NF_GC_NEXTFLOW_VERSION=26.04.0 source scripts/env.sh
@@ -43,7 +43,7 @@ Run the core checks from the repository root:
 This builds once and runs nf-test on the default runtime. Pass versions to run the full matrix:
 
 ```bash
-./scripts/test.sh 26.04.0 26.04.9 26.10.7
+./scripts/test.sh 26.04.0 26.04.9 26.10.9
 ```
 
 See [the test specification](../tests/testing.md) for the regression model and acceptance criteria.
@@ -91,7 +91,7 @@ Public releases are tag-driven. The plugin version in `build.gradle` is paired w
 The GitHub Actions workflow is the release gate:
 
 1. Update `version` in `build.gradle` and add the release notes to `CHANGELOG.md`.
-2. Run `./scripts/test.sh 26.04.0 26.04.9 26.10.7` locally.
+2. Run `./scripts/test.sh 26.04.0 26.04.9 26.10.9` locally.
 3. Commit and push the release candidate (optionally run the `CI` workflow manually via `workflow_dispatch` on that commit).
 4. Confirm that the plugin claim is ready in the Nextflow Registry and that the repository Actions secret `NPR_API_KEY` is configured.
 5. Tag the tested commit and push the tag, for example:
@@ -101,7 +101,7 @@ The GitHub Actions workflow is the release gate:
    git push origin v0.1.0
    ```
 
-A pushed `v*` tag runs the full `test` matrix plus the `nf-core/rnaseq` acceptance workload on Nextflow 26.04.9 and 26.10.7. The `release` job has `needs: [test, rnaseq-acceptance]`, so it cannot publish unless that tag's exact commit passes both the full regression suite and the acceptance workload. The release job also verifies that the tag exactly matches the plugin version before it:
+A pushed `v*` tag runs the full `test` matrix plus the `nf-core/rnaseq` acceptance workload on Nextflow 26.04.9 and 26.10.9. The `release` job has `needs: [test, rnaseq-acceptance]`, so it cannot publish unless that tag's exact commit passes both the full regression suite and the acceptance workload. The release job also verifies that the tag exactly matches the plugin version before it:
 
 - publishes the immutable plugin artifact to the Nextflow Registry using `NPR_API_KEY`;
 - creates the matching GitHub Release from the corresponding `CHANGELOG.md` section.

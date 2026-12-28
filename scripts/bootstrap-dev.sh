@@ -11,7 +11,7 @@ readonly JAVA_VERSION="21.0.12+8"
 readonly JAVA_FILE_VERSION="21.0.12_8"
 readonly NF_TEST_VERSION="0.9.5"
 
-readonly NEXTFLOW_VERSIONS=(26.04.0 26.04.9 26.10.7)
+readonly NEXTFLOW_VERSIONS=(26.04.0 26.04.9 26.10.9)
 readonly NF_TEST_SHA256="b7679eb90cdc9642bfa89e9634db02ce6e699de53ad35ef0e2f4847634fc1641"
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -83,7 +83,7 @@ nextflow_sha256() {
     case "$1" in
         26.04.0) printf '%s\n' "5e2b4a354b4d7634d7211b71417d61606878fb49e9b224b50ded6e2c69114870" ;;
         26.04.9) printf '%s\n' "240befc5fc206b76bdbed75fb3f34ca43ad822e7dfd1649474491cdc54e107be" ;;
-        26.10.7) printf '%s\n' "c54cd4b7be058e8954180b378a8efa6d61085bc433d7d9b06ec2cad2ad6580a6" ;;
+        26.10.9) printf '%s\n' "cc24eb05d78e9b52c5f786bc679e5d786c78fc2ef27b3cececf64032c5404a1d" ;;
         *) die "Unsupported Nextflow version: $1 (supported: ${NEXTFLOW_VERSIONS[*]})" ;;
     esac
 }

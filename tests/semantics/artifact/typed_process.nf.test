@@ -31,10 +31,11 @@ nextflow_pipeline {
                 def intermediate = events[deleted].split('\t', 3)[2]
                 assert !java.nio.file.Files.exists(java.nio.file.Path.of(intermediate), java.nio.file.LinkOption.NOFOLLOW_LINKS)
 
-                // Nextflow 26.10 keeps typed DAG edges, so the relayed route is
+                // Nextflow 26.10+ keeps typed DAG edges, so the relayed route is
                 // concrete and the intermediate is reclaimed mid-run, before the
                 // same sample's downstream result relay completes.
-                if( System.getenv('NXF_VER')?.startsWith('26.10') ) {
+                def verParts = System.getenv('NXF_VER')?.tokenize('.')?.take(2)?.collect { it.isInteger() ? it.toInteger() : -1 }
+                if( verParts?.size() == 2 && (verParts[0] > 26 || (verParts[0] == 26 && verParts[1] >= 10)) ) {
                     def routes = events.findAll { it.startsWith("ARTIFACT_ROUTE\t${intermediate}\t") }
                     assert routes.size() == 2
                     assert routes.every { it.split('\t', -1)[6] == 'false' }

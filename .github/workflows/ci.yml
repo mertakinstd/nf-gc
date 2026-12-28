@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nextflow: ["26.04.0", "26.04.9", "26.10.7"]
+        nextflow: ["26.04.0", "26.04.9", "26.10.9"]
 
     steps:
       - name: Checkout
@@ -126,7 +126,7 @@ jobs:
           fi
 
       - name: Bootstrap pinned toolchain
-        run: ./scripts/bootstrap-dev.sh 26.10.7
+        run: ./scripts/bootstrap-dev.sh 26.10.9
 
       - name: Publish plugin to Nextflow Registry
         shell: bash

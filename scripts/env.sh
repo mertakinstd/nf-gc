@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Source this file after running ./scripts/bootstrap-dev.sh.
-# Select the Nextflow runtime with NF_GC_NEXTFLOW_VERSION (default 26.10.7).
+# Select the Nextflow runtime with NF_GC_NEXTFLOW_VERSION (default 26.10.9).
 
 _NF_GC_ENV_SOURCE="${BASH_SOURCE[0]:-$0}"
 NF_GC_ROOT="$(cd -- "$(dirname -- "$_NF_GC_ENV_SOURCE")/.." && pwd)"
@@ -12,7 +12,7 @@ export NF_GC_ROOT
 
 NF_GC_TOOLS="$NF_GC_ROOT/.tools"
 NF_GC_JAVA_HOME="$NF_GC_TOOLS/java"
-NF_GC_NEXTFLOW_VERSION="${NF_GC_NEXTFLOW_VERSION:-26.10.7}"
+NF_GC_NEXTFLOW_VERSION="${NF_GC_NEXTFLOW_VERSION:-26.10.9}"
 export NF_GC_NEXTFLOW_VERSION
 NF_GC_NEXTFLOW_DIR="$NF_GC_TOOLS/nextflow-$NF_GC_NEXTFLOW_VERSION"
 

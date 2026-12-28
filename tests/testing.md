@@ -283,11 +283,11 @@ source scripts/env.sh
 ./scripts/test.sh
 ```
 
-This runs nf-test on the default Nextflow runtime, 26.10.7. CI runs the
+This runs nf-test on the default Nextflow runtime, 26.10.9. CI runs the
 functional contract on every supported runtime; run the same matrix locally with:
 
 ```bash
-./scripts/test.sh 26.04.0 26.04.9 26.10.7
+./scripts/test.sh 26.04.0 26.04.9 26.10.9
 ```
 
 A change is acceptable only when the intended semantic contract and all
@@ -296,7 +296,7 @@ unaffected regression and unit contracts agree with the implementation.
 ## Third-party acceptance
 
 Release tags and manual workflow dispatches run a pinned `nf-core/rnaseq` 3.26.0
-acceptance workload against Nextflow 26.04.9 and 26.10.7. The
+acceptance workload against Nextflow 26.04.9 and 26.10.9. The
 acceptance job executes three representative combinations in one runner so the
 nf-core checkout and Docker cache are shared:
 
