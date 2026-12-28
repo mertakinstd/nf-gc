@@ -37,6 +37,6 @@ class GcObserverFactory implements TraceObserverFactoryV2 {
         else
             log.info "nf-gc gc_mode not configured; using default '${config.mode.configValue}'"
 
-        return List.<TraceObserverV2>of(new GcObserver(config.mode))
+        return List.<TraceObserverV2>of(new GcObserver(config))
     }
 }

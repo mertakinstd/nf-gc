@@ -1,5 +1,8 @@
 package mertakinstd.plugin
 
+import java.nio.file.FileSystem
+import java.nio.file.Path
+
 import nextflow.Session
 import spock.lang.Specification
 
@@ -8,7 +11,7 @@ import spock.lang.Specification
  */
 class GcConfigTest extends Specification {
 
-    def 'defaults gc_mode to artifact when nf-gc config is absent'() {
+    def 'defaults gc_mode to artifact and trace to true when nf-gc config is absent'() {
         given:
         def session = Mock(Session) {
             getConfig() >> [:]
@@ -20,9 +23,11 @@ class GcConfigTest extends Specification {
         then:
         config.mode == GcMode.ARTIFACT
         !config.modeExplicit
+        config.trace
+        config.traceDir == null
     }
 
-    def 'defaults gc_mode to artifact when nfGc scope omits gc_mode'() {
+    def 'defaults gc_mode to artifact and trace to true when nfGc scope omits keys'() {
         given:
         def session = Mock(Session) {
             getConfig() >> [nfGc: [:]]
@@ -34,6 +39,8 @@ class GcConfigTest extends Specification {
         then:
         config.mode == GcMode.ARTIFACT
         !config.modeExplicit
+        config.trace
+        config.traceDir == null
     }
 
     def 'resolves explicit process gc_mode'() {
@@ -91,6 +98,7 @@ class GcConfigTest extends Specification {
         def error = thrown(IllegalArgumentException)
         error.message == "nf-gc config 'nfGc' must be a configuration scope"
     }
+
     def 'formal config scope defaults gc_mode to artifact'() {
         expect:
         new GcConfigScope().gc_mode == 'artifact'
@@ -106,4 +114,67 @@ class GcConfigTest extends Specification {
         new GcConfigScope([gc_mode: 'process']).gc_mode == 'process'
     }
 
+    def 'resolves trace toggle and optional trace_dir and rejects invalid values'() {
+        given:
+        def enabledWithDir = Mock(Session) {
+            getConfig() >> [nfGc: [trace_dir: '/tmp/gc-traces']]
+        }
+        def disabled = Mock(Session) {
+            getConfig() >> [nfGc: [trace: false]]
+        }
+        def badTrace = Mock(Session) {
+            getConfig() >> [nfGc: [trace: 'yes']]
+        }
+        def blankDir = Mock(Session) {
+            getConfig() >> [nfGc: [trace_dir: '   ']]
+        }
+        def remoteDir = Mock(Session) {
+            getConfig() >> [nfGc: [trace_dir: 's3://bucket/traces']]
+        }
+        def remotePath = Mock(Path) {
+            getFileSystem() >> Mock(FileSystem)
+            toString() >> '/bucket/traces'
+        }
+        def remotePathSession = Mock(Session) {
+            getConfig() >> [nfGc: [trace_dir: remotePath]]
+        }
+        def unknownKey = Mock(Session) {
+            getConfig() >> [nfGc: [traceDir: '/tmp/typo']]
+        }
+
+        expect:
+        GcConfig.from(enabledWithDir).trace
+        GcConfig.from(enabledWithDir).traceDir == '/tmp/gc-traces'
+        !GcConfig.from(disabled).trace
+        GcConfig.from(disabled).traceDir == null
+        new GcConfigScope().trace
+        new GcConfigScope().trace_dir == null
+
+        when:
+        GcConfig.from(badTrace)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        GcConfig.from(blankDir)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        GcConfig.from(remoteDir)
+        then:
+        def remoteErr = thrown(IllegalArgumentException)
+        remoteErr.message.contains('local filesystem directory path')
+
+        when:
+        GcConfig.from(remotePathSession)
+        then:
+        def remotePathErr = thrown(IllegalArgumentException)
+        remotePathErr.message.contains('local filesystem directory path')
+
+        when:
+        GcConfig.from(unknownKey)
+        then:
+        thrown(IllegalArgumentException)
+    }
 }

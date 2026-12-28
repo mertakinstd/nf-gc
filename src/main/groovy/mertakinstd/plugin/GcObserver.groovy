@@ -46,6 +46,7 @@ import nextflow.trace.event.WorkflowOutputEvent
 class GcObserver implements TraceObserverV2 {
 
     private final GcMode gcMode
+    private final GcTelemetry telemetry
     private Path traceFile
     private Session session
     private GcProcessGraph processGraph
@@ -54,15 +55,17 @@ class GcObserver implements TraceObserverV2 {
     private GcArtifactRegistry artifactRegistry
     private GcRuntimeDemandTracker runtimeDemandTracker
 
-    GcObserver(GcMode gcMode) {
-        if( gcMode == null )
-            throw new IllegalArgumentException('nf-gc gc_mode must not be null')
-        this.gcMode = gcMode
+    GcObserver(GcConfig config) {
+        if( config == null )
+            throw new IllegalArgumentException('nf-gc config must not be null')
+        this.gcMode = config.mode
+        this.telemetry = new GcTelemetry(config)
     }
 
     @Override
     void onFlowCreate(Session session) {
         this.session = session
+        telemetry.onFlowCreate(session)
         configureTestTrace(session)
         initializeTrace()
         record('FLOW_CREATE')
@@ -72,6 +75,7 @@ class GcObserver implements TraceObserverV2 {
 
     @Override
     void onFlowBegin() {
+        telemetry.onFlowBegin()
         record('FLOW_BEGIN')
 
         if( session == null )
@@ -88,7 +92,7 @@ class GcObserver implements TraceObserverV2 {
                     record(event, detail)
                 }
             }
-        this.artifactRegistry = new GcArtifactRegistry(processGraph, session, gcMode, traceSink)
+        this.artifactRegistry = new GcArtifactRegistry(processGraph, session, gcMode, traceSink, telemetry)
         configureWorkflowOutputProvenance()
         this.runtimeDemandTracker = new GcRuntimeDemandTracker(
             processGraph,
@@ -230,6 +234,7 @@ class GcObserver implements TraceObserverV2 {
     void onFlowComplete() {
         if( artifactRegistry != null )
             recordDeletions(artifactRegistry.onFlowComplete())
+        telemetry.onFlowComplete(session != null && session.isSuccess())
         record('FLOW_COMPLETE')
         log.debug 'nf-gc flow completed'
     }

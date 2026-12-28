@@ -112,12 +112,35 @@ final class GcArtifactRegistry {
         final Path path
         final DeleteStatus status
         final String error
+        final long bytes
+        final long trackedBytes
+        final long createdAtMs
+        final String taskId
+        final String taskName
+        final String route
 
-        DeletionResult(TaskProcessor process, Path path, DeleteStatus status, String error=null) {
+        DeletionResult(
+            TaskProcessor process,
+            Path path,
+            DeleteStatus status,
+            String error=null,
+            long bytes=0L,
+            long trackedBytes=0L,
+            long createdAtMs=0L,
+            String taskId=null,
+            String taskName=null,
+            String route=null
+        ) {
             this.process = process
             this.path = path
             this.status = status
             this.error = error
+            this.bytes = bytes
+            this.trackedBytes = trackedBytes
+            this.createdAtMs = createdAtMs
+            this.taskId = taskId
+            this.taskName = taskName
+            this.route = route
         }
     }
 
@@ -173,6 +196,7 @@ final class GcArtifactRegistry {
     @CompileStatic
     private static final class TaskOutputPlan {
         Map<Path, Set<GcProcessGraph.OutputPort>> outputPortsByPath
+        Map<Path, DirectorySymlinkScan> directoryScans = Collections.emptyMap()
         final Set<Path> nonIndependentOutputs = new LinkedHashSet<>()
         final List<Path> ownedOutputs = new ArrayList<>()
         final Map<Path,Path> exactPassThrough = new LinkedHashMap<>()
@@ -195,6 +219,11 @@ final class GcArtifactRegistry {
         boolean unknownRetained
         boolean processFallback
         boolean fallbackRequiresGlobalSeal
+        String taskId
+        String taskName
+        long bytes
+        long createdAtMs
+        String route
         final Map<GcProcessGraph.OutputPort, PortDemand> demands = new LinkedHashMap<>()
         final Set<TaskProcessor> completedConsumers = newIdentityProcessSet()
 
@@ -208,6 +237,7 @@ final class GcArtifactRegistry {
     private final GcMode gcMode
     /* Optional test-only lifecycle sink; GcObserver remains the trace I/O owner. */
     private final BiConsumer<String,String> traceSink
+    private final GcTelemetry telemetry
 
     /* Shared concrete-artifact ownership and hold state. */
     private final Map<Path, TaskProcessor> ownerByArtifact = new LinkedHashMap<>()
@@ -243,7 +273,8 @@ final class GcArtifactRegistry {
         GcProcessGraph graph,
         Session session=null,
         GcMode gcMode=GcMode.PROCESS,
-        BiConsumer<String,String> traceSink=null
+        BiConsumer<String,String> traceSink=null,
+        GcTelemetry telemetry=null
     ) {
         if( graph == null )
             throw new IllegalArgumentException('Process graph must not be null')
@@ -253,6 +284,7 @@ final class GcArtifactRegistry {
         this.session = session
         this.gcMode = gcMode
         this.traceSink = traceSink
+        this.telemetry = telemetry
     }
 
 
@@ -274,7 +306,7 @@ final class GcArtifactRegistry {
         final Set<Path> paths = artifactsByPort.get(port)
         if( paths == null || paths.isEmpty() )
             return Collections.emptyList()
-        return Collections.unmodifiableList(deleteReadyArtifacts(new ArrayList<Path>(paths)))
+        return finishDeletions(deleteReadyArtifacts(new ArrayList<Path>(paths)))
     }
 
     synchronized void onFilePublish(Path source) {
@@ -298,6 +330,8 @@ final class GcArtifactRegistry {
      * completed.
      */
     synchronized List<DeletionResult> onFlowComplete() {
+        if( telemetry != null )
+            telemetry.beginFlowComplete()
         if( !successfulFlowCompletion() )
             return Collections.emptyList()
 
@@ -315,7 +349,7 @@ final class GcArtifactRegistry {
 
         if( !workflowOutputProvenanceTrusted )
             return Collections.emptyList()
-        return Collections.unmodifiableList(deleteReadyArtifacts(new ArrayList<Path>(artifactStates.keySet())))
+        return finishDeletions(deleteReadyArtifacts(new ArrayList<Path>(artifactStates.keySet())))
     }
 
     /**
@@ -378,7 +412,7 @@ final class GcArtifactRegistry {
         }
 
         if( task.cached ) {
-            final List<DeletionResult> released = completeCachedTask(task, stagedInputs.values())
+            final List<DeletionResult> released = finishDeletions(completeCachedTask(task, stagedInputs.values()))
             return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_CACHED)
         }
 
@@ -408,7 +442,8 @@ final class GcArtifactRegistry {
             for( Path source : plan.exactPassThrough.values() )
                 retainArtifactConservatively(source)
 
-            final List<DeletionResult> released = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true)
+            recordKeptOutputs(task, plan.ownedOutputs, KEEP_WORKFLOW_OUTPUT, plan.directoryScans)
+            final List<DeletionResult> released = finishDeletions(completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true))
             return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_WORKFLOW_OUTPUT)
         }
 
@@ -433,7 +468,7 @@ final class GcArtifactRegistry {
             markConsumerReservationUnsafe(task.processor)
             log.warn "nf-gc could not resolve cached task inputs for ${task.name}; liveness will remain conservative", e
         }
-        return Collections.unmodifiableList(completeCachedTask(task, sources))
+        return finishDeletions(completeCachedTask(task, sources))
     }
 
     private List<DeletionResult> completeCachedTask(TaskRun task, Collection<Path> sources) {
@@ -506,6 +541,7 @@ final class GcArtifactRegistry {
         final Set<Path> outputs = outputPaths(task)
         final Set<Path> realizedOutputs = realizedOutputPaths(outputs, workDir)
         final Map<Path, DirectorySymlinkScan> directoryScans = scanRealDirectoryOutputs(realizedOutputs)
+        plan.directoryScans = directoryScans
         plan.nonIndependentOutputs.addAll(nonIndependentOutputPaths(realizedOutputs, workDir, directoryScans))
         plan.filesystemFallback = !plan.nonIndependentOutputs.isEmpty()
 
@@ -693,12 +729,56 @@ final class GcArtifactRegistry {
 
         final List<DeletionResult> releasedInputDeletions = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true)
 
-        if( plan.targetDirUnsafe )
-            return update(process, Collections.<Path>emptyList(), newlyHeld, releasedInputDeletions, KEEP_TARGET_DIR)
+        if( plan.targetDirUnsafe ) {
+            recordKeptOutputs(task, plan.ownedOutputs, KEEP_TARGET_DIR, plan.directoryScans)
+            return update(
+                process,
+                Collections.<Path>emptyList(),
+                newlyHeld,
+                finishDeletions(releasedInputDeletions),
+                KEEP_TARGET_DIR
+            )
+        }
+
+        final String taskId = telemetry != null ? taskIdOf(task) : null
+        final String taskName = telemetry != null ? taskNameOf(task) : null
+        final long nowMs = telemetry != null ? System.currentTimeMillis() : 0L
+        final Set<Object> seenFileKeys = telemetry != null ? new HashSet<Object>() : null
+        if( telemetry != null && !plan.ownedOutputs.isEmpty() ) {
+            final Set<Path> reclaimableSet = new LinkedHashSet<>(plan.reclaimableOwnedOutputs)
+            for( Path artifact : plan.ownedOutputs ) {
+                if( reclaimableSet.contains(artifact) )
+                    continue
+                final String itemReason
+                if( plan.publication.retained.contains(artifact) )
+                    itemReason = KEEP_PUBLISH_DIR
+                else if( plan.workflowRetainedDeclarations.contains(artifact) )
+                    itemReason = KEEP_WORKFLOW_OUTPUT
+                else
+                    itemReason = KEEP_UNKNOWN
+                telemetry.onArtifactKept(
+                    process.name,
+                    artifact,
+                    measureArtifactBytes(artifact, plan.directoryScans, plan.ownedOutputs, seenFileKeys),
+                    itemReason,
+                    nowMs,
+                    taskId,
+                    taskName
+                )
+            }
+        }
 
         if( !plan.ownedOutputs.isEmpty() && plan.lifecycleCandidates.isEmpty() ) {
             final String reason = plan.filesystemFallback ? KEEP_UNKNOWN : KEEP_PUBLISH_DIR
-            return update(process, Collections.<Path>emptyList(), newlyHeld, releasedInputDeletions, reason)
+            if( telemetry != null && releasedInputDeletions.isEmpty() )
+                telemetry.flush()
+            return update(
+                process,
+                Collections.<Path>emptyList(),
+                newlyHeld,
+                finishDeletions(releasedInputDeletions),
+                reason
+            )
         }
 
         final List<Path> newlyTracked = new ArrayList<>()
@@ -713,7 +793,8 @@ final class GcArtifactRegistry {
                 continue
             }
 
-            if( state.owner == null ) {
+            final boolean isNew = (state.owner == null)
+            if( isNew ) {
                 state.owner = process
                 ownerByArtifact.put(artifact, process)
                 newlyTracked.add(artifact)
@@ -731,6 +812,23 @@ final class GcArtifactRegistry {
                 addArtifactDemands(state, ports)
             }
 
+            if( isNew && telemetry != null ) {
+                state.taskId = taskId
+                state.taskName = taskName
+                state.bytes = measureArtifactBytes(artifact, plan.directoryScans, plan.ownedOutputs, seenFileKeys)
+                state.createdAtMs = nowMs
+                state.route = classifyTrackedRoute(state)
+                telemetry.onArtifactTracked(
+                    process.name,
+                    artifact,
+                    state.bytes,
+                    state.route,
+                    state.createdAtMs,
+                    state.taskId,
+                    state.taskName
+                )
+            }
+
             if( plan.publication.deferred.contains(artifact) )
                 deferPublication(artifact, artifact)
             candidates.add(artifact)
@@ -738,6 +836,8 @@ final class GcArtifactRegistry {
 
         final List<DeletionResult> deletions = new ArrayList<>(releasedInputDeletions)
         deletions.addAll(deleteReadyArtifacts(candidates))
+        if( telemetry != null && deletions.isEmpty() )
+            telemetry.flush()
 
         final String keepReason
         if( hasWorkflowRetained && !plan.lifecycleCandidates.isEmpty() && deletions.isEmpty() )
@@ -747,7 +847,7 @@ final class GcArtifactRegistry {
         else
             keepReason = null
 
-        return update(process, newlyTracked, newlyHeld, deletions, keepReason)
+        return update(process, newlyTracked, newlyHeld, finishDeletions(deletions), keepReason)
     }
 
     /**
@@ -796,7 +896,7 @@ final class GcArtifactRegistry {
             if( entry.value != null && entry.value.is(process) )
                 candidates.add(entry.key)
         }
-        return Collections.unmodifiableList(deleteReadyArtifacts(candidates))
+        return finishDeletions(deleteReadyArtifacts(candidates))
     }
 
     synchronized List<DeletionResult> onDependencyClosed(TaskProcessor process) {
@@ -811,7 +911,7 @@ final class GcArtifactRegistry {
             if( state.processFallback && state.owner != null && state.owner.is(process) )
                 released.add(state.path)
         }
-        return Collections.unmodifiableList(deleteReadyArtifacts(released))
+        return finishDeletions(deleteReadyArtifacts(released))
     }
 
     synchronized List<DeletionResult> onOutputClosed(GcProcessGraph.OutputPort port) {
@@ -825,7 +925,7 @@ final class GcArtifactRegistry {
         final Set<Path> paths = artifactsByPort.get(port)
         if( paths == null || paths.isEmpty() )
             return Collections.emptyList()
-        return Collections.unmodifiableList(deleteReadyArtifacts(new ArrayList<Path>(paths)))
+        return finishDeletions(deleteReadyArtifacts(new ArrayList<Path>(paths)))
     }
 
     private void extendArtifactDemand(Path rawSource, Collection<GcProcessGraph.OutputPort> ports) {
@@ -1146,7 +1246,7 @@ final class GcArtifactRegistry {
             if( !lifecycleReady(state) || hasTrackedDescendant(path) )
                 continue
 
-            final DeletionResult result = deleteArtifact(state.owner, path)
+            final DeletionResult result = deleteArtifact(state)
             results.add(result)
             if( result.status == DeleteStatus.FAILED )
                 state.unknownRetained = true
@@ -1710,7 +1810,9 @@ final class GcArtifactRegistry {
 
     private static DirectorySymlinkScan scanDirectorySymlinks(Path root) {
         final Set<Path> targets = new LinkedHashSet<>()
+        final Map<Object, Long> fileSizes = new LinkedHashMap<>()
         final boolean[] uncertain = new boolean[1]
+        final long[] unkeyedBytes = new long[1]
         try {
             Files.walkFileTree(
                 root,
@@ -1723,6 +1825,13 @@ final class GcArtifactRegistry {
                                 uncertain[0] = true
                             else
                                 targets.add(target)
+                        }
+                        else if( attrs != null && attrs.isRegularFile() ) {
+                            final Object key = attrs.fileKey()
+                            if( key == null )
+                                unkeyedBytes[0] += attrs.size()
+                            else
+                                fileSizes.putIfAbsent(key, attrs.size())
                         }
                         return FileVisitResult.CONTINUE
                     }
@@ -1745,16 +1854,20 @@ final class GcArtifactRegistry {
         catch( Exception ignored ) {
             uncertain[0] = true
         }
-        return new DirectorySymlinkScan(targets, uncertain[0])
+        return new DirectorySymlinkScan(targets, uncertain[0], fileSizes, unkeyedBytes[0])
     }
 
     private static final class DirectorySymlinkScan {
         final Set<Path> targets
         final boolean uncertain
+        final Map<Object, Long> fileSizes
+        final long unkeyedBytes
 
-        DirectorySymlinkScan(Set<Path> targets, boolean uncertain) {
+        DirectorySymlinkScan(Set<Path> targets, boolean uncertain, Map<Object, Long> fileSizes, long unkeyedBytes) {
             this.targets = targets
             this.uncertain = uncertain
+            this.fileSizes = fileSizes
+            this.unkeyedBytes = unkeyedBytes
         }
     }
 
@@ -2109,17 +2222,23 @@ final class GcArtifactRegistry {
         return processHolders != null && !processHolders.isEmpty()
     }
 
-    private static DeletionResult deleteArtifact(TaskProcessor process, Path path) {
+    private static DeletionResult deleteArtifact(ArtifactState state) {
+        final Path path = state.path
+        final long[] deletedBytes = new long[1]
         try {
             if( Files.notExists(path, LinkOption.NOFOLLOW_LINKS) )
-                return new DeletionResult(process, path, DeleteStatus.MISSING)
+                return deletionResult(state, DeleteStatus.MISSING)
             if( !Files.exists(path, LinkOption.NOFOLLOW_LINKS) )
-                return new DeletionResult(process, path, DeleteStatus.FAILED, "Could not verify existence of ${path}")
+                return deletionResult(state, DeleteStatus.FAILED, 0L, "Could not verify existence of ${path}")
 
             Files.walkFileTree(path, new SimpleFileVisitor<Path>() {
                 @Override
                 FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    Files.deleteIfExists(file)
+                    final long size = attrs != null && attrs.isRegularFile() && isLastHardLink(file)
+                        ? attrs.size()
+                        : 0L
+                    if( Files.deleteIfExists(file) )
+                        deletedBytes[0] += size
                     return FileVisitResult.CONTINUE
                 }
 
@@ -2131,11 +2250,122 @@ final class GcArtifactRegistry {
                     return FileVisitResult.CONTINUE
                 }
             })
-            return new DeletionResult(process, path, DeleteStatus.DELETED)
+            return deletionResult(state, DeleteStatus.DELETED, deletedBytes[0])
         }
         catch( Exception e ) {
-            return new DeletionResult(process, path, DeleteStatus.FAILED, e.message ?: e.class.simpleName)
+            return deletionResult(state, DeleteStatus.FAILED, deletedBytes[0], e.message ?: e.class.simpleName)
         }
+    }
+
+    private static DeletionResult deletionResult(
+        ArtifactState state,
+        DeleteStatus status,
+        long bytes=0L,
+        String error=null
+    ) {
+        return new DeletionResult(
+            state.owner, state.path, status, error,
+            bytes, state.bytes, state.createdAtMs, state.taskId, state.taskName, state.route
+        )
+    }
+
+    private static boolean isLastHardLink(Path file) {
+        try {
+            final Object nlink = Files.getAttribute(file, 'unix:nlink', LinkOption.NOFOLLOW_LINKS)
+            return !(nlink instanceof Number) || ((Number) nlink).intValue() <= 1
+        }
+        catch( Exception ignored ) {
+            return true
+        }
+    }
+
+    private static boolean isEnclosedByAnother(Path path, Collection<Path> siblings) {
+        if( path == null || siblings == null )
+            return false
+        for( Path other : siblings ) {
+            if( other != null && !path.equals(other) && path.startsWith(other) )
+                return true
+        }
+        return false
+    }
+
+    private static long measureArtifactBytes(
+        Path artifact,
+        Map<Path, DirectorySymlinkScan> directoryScans,
+        Collection<Path> taskOutputs,
+        Set<Object> seenFileKeys
+    ) {
+        if( artifact == null || isEnclosedByAnother(artifact, taskOutputs) )
+            return 0L
+        final DirectorySymlinkScan scan = directoryScans != null ? directoryScans.get(artifact) : null
+        if( scan != null ) {
+            long bytes = scan.unkeyedBytes
+            for( Map.Entry<Object, Long> entry : scan.fileSizes.entrySet() ) {
+                if( seenFileKeys.add(entry.key) )
+                    bytes += entry.value.longValue()
+            }
+            return bytes
+        }
+        try {
+            final BasicFileAttributes attrs = Files.readAttributes(artifact, BasicFileAttributes, LinkOption.NOFOLLOW_LINKS)
+            if( !attrs.isRegularFile() )
+                return 0L
+            final Object key = attrs.fileKey()
+            return (key == null || seenFileKeys.add(key)) ? attrs.size() : 0L
+        }
+        catch( Exception ignored ) {
+            return 0L
+        }
+    }
+
+    private void recordKeptOutputs(
+        TaskRun task,
+        Collection<Path> paths,
+        String reason,
+        Map<Path, DirectorySymlinkScan> directoryScans
+    ) {
+        if( telemetry == null || paths == null || paths.isEmpty() )
+            return
+        final String processName = task?.processor?.name
+        final String taskId = taskIdOf(task)
+        final String taskName = taskNameOf(task)
+        final long nowMs = System.currentTimeMillis()
+        final Set<Object> seenFileKeys = new HashSet<>()
+        for( Path path : paths ) {
+            telemetry.onArtifactKept(
+                processName,
+                path,
+                measureArtifactBytes(path, directoryScans, paths, seenFileKeys),
+                reason,
+                nowMs,
+                taskId,
+                taskName
+            )
+        }
+        telemetry.flush()
+    }
+
+    private static String classifyTrackedRoute(ArtifactState state) {
+        if( state.processFallback )
+            return 'PROCESS_FALLBACK'
+        if( state.demands.isEmpty() )
+            return 'UNKNOWN'
+        boolean allTerminal = true
+        for( PortDemand demand : state.demands.values() ) {
+            if( demand.kind == DemandKind.FALLBACK )
+                return 'FALLBACK'
+            if( demand.kind != DemandKind.TERMINAL )
+                allTerminal = false
+        }
+        return allTerminal ? 'TERMINAL' : 'DIRECT'
+    }
+
+    private static String taskIdOf(TaskRun task) {
+        return task?.id != null ? task.id.toString() : null
+    }
+
+    private static String taskNameOf(TaskRun task) {
+        return task?.name ?: task?.processor?.name
     }
 
     private boolean markTaskCompleted(TaskRun task) {
@@ -2150,6 +2380,12 @@ final class GcArtifactRegistry {
 
     private Path sessionWorkDir() {
         return session != null ? normalize(session.workDir, null) : null
+    }
+
+    private List<DeletionResult> finishDeletions(List<DeletionResult> results) {
+        if( telemetry != null && results != null && !results.isEmpty() )
+            telemetry.onDeletions(results)
+        return Collections.unmodifiableList(results)
     }
 
     private static Update emptyUpdate(TaskProcessor process, String keepReason=null) {

@@ -25,8 +25,8 @@ class GcObserverTraceTest extends Specification {
             getConfig() >> [env: [NF_GC_TEST_TRACE: 'true']]
             getWorkDir() >> Path.of('/')
         }
-        def observer1 = new GcObserver(GcMode.ARTIFACT)
-        def observer2 = new GcObserver(GcMode.ARTIFACT)
+        def observer1 = new GcObserver(new GcConfig(GcMode.ARTIFACT))
+        def observer2 = new GcObserver(new GcConfig(GcMode.ARTIFACT))
 
         when:
         observer1.onFlowCreate(unwritableSession)

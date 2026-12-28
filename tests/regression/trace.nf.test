@@ -1,0 +1,172 @@
+nextflow_pipeline {
+
+    name "nf-gc trace and summary regression matrix"
+    script "tests/regression/trace.nf"
+
+    test("writes default runName trace TSV in launch directory and logs peak-disk summary") {
+        when {
+            params {
+                publish_dir = "$launchDir/published"
+                signal_file = "$launchDir/s1.done"
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+
+            def traceFiles = []
+            java.nio.file.Files.list(path("$launchDir")).withCloseable { s ->
+                s.filter { it.fileName.toString().startsWith('nf-gc-trace-') && it.fileName.toString().endsWith('.tsv') }
+                 .forEach { traceFiles << it }
+            }
+            assert traceFiles.size() == 1
+            def traceFile = traceFiles.first()
+            def traceFileName = traceFile.fileName.toString()
+
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def mode = events.find { it.startsWith('GC_MODE\t') }?.split('\t', 2)?.getAt(1)
+
+            def lines = java.nio.file.Files.readAllLines(traceFile)
+            assert lines[0] == 'timestamp\tevent\tprocess\ttask_id\ttask_name\tphase\troute\tbytes\tlive_tracked_bytes\tlive_owned_bytes\tcumulative_owned_bytes\tlifetime_ms\treason\tpath'
+            assert lines.size() == 7 /* header + 2 TRACKED + 2 KEPT + 2 DELETED */
+
+            def rows = lines.drop(1).collect { it.split('\t', -1) }
+            assert rows.every { it.length == 14 }
+            assert rows.count { it[1] == 'TRACKED' && it[2] == 'PRODUCE' } == 2
+            assert rows.count { it[1] == 'DELETED' && it[2] == 'PRODUCE' } == 2
+            assert rows.count { it[1] == 'KEPT' && it[2] == 'PUBLISH_OUT' && it[12] == 'PUBLISH_DIR' } == 2
+            assert rows.findAll { it[1] == 'DELETED' }.sum { it[7] as long } == 8192L
+            assert rows.findAll { it[1] == 'KEPT' }.sum { it[7] as long } == 2048L
+
+            def peakLiveTracked = rows.collect { it[8] as long }.max()
+            def peakLiveOwned = rows.collect { it[9] as long }.max()
+            def last = rows.last()
+            assert last[8] == '0'
+            assert last[9] == '2048'
+            assert last[10] == '10240'
+            if( mode == 'artifact' ) {
+                assert rows.count { it[1] == 'DELETED' && it[5] == 'mid_run' } == 2
+                assert peakLiveTracked == 4096L
+                assert peakLiveOwned < 10240L
+            }
+            else {
+                assert peakLiveTracked == 8192L
+            }
+
+            def expectedPrefix = "nf-gc (mode=${mode}): reclaimed 8.0 KB (2 deleted:"
+            def logLines = path("$launchDir/meta/nextflow.log").readLines()
+            def logSummary = logLines.find { it.contains(expectedPrefix) }
+            assert logSummary != null
+            assert logSummary.contains("2 kept) | peak live ")
+            assert logSummary.contains("vs 10.0 KB without GC")
+            assert logSummary.endsWith("| trace: ${traceFileName}")
+            assert !logLines.any { it.contains("Unrecognized config option 'nfGc.") }
+
+            def consoleLines = workflow.stdout + workflow.stderr
+            if( !consoleLines.empty ) {
+                assert consoleLines.any { it.contains(expectedPrefix) && it.endsWith("| trace: ${traceFileName}") }
+            }
+        }
+    }
+
+    test("writes trace TSV into optional nfGc.trace_dir when configured") {
+        setup {
+            path("$launchDir/trace_dir.config").text = "nfGc.trace_dir = '${launchDir}/custom-traces'\n"
+        }
+        when {
+            options "-c $launchDir/trace_dir.config"
+            params {
+                publish_dir = "$launchDir/published"
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+
+            def hasTrace = { p ->
+                java.nio.file.Files.list(p).withCloseable { s ->
+                    s.filter { it.fileName.toString().startsWith('nf-gc-trace-') && it.fileName.toString().endsWith('.tsv') }.toList()
+                }
+            }
+            assert hasTrace(path("$launchDir")).empty
+            def customTraces = hasTrace(path("$launchDir/custom-traces"))
+            assert customTraces.size() == 1
+            def expectedTrace = "| trace: ${customTraces.first()}"
+            def logLines = path("$launchDir/meta/nextflow.log").readLines()
+            assert logLines.any { it.contains(expectedTrace) }
+            assert !logLines.any { it.contains("Unrecognized config option 'nfGc.") }
+        }
+    }
+
+    test("omits trace TSV when nfGc.trace is false while still logging summary") {
+        setup {
+            path("$launchDir/trace_off.config").text = "nfGc.trace = false\n"
+        }
+        when {
+            options "-c $launchDir/trace_off.config"
+            params {
+                publish_dir = "$launchDir/published"
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+
+            def rootTraces = java.nio.file.Files.list(path("$launchDir")).withCloseable { s ->
+                s.filter { it.fileName.toString().startsWith('nf-gc-trace-') }.toList()
+            }
+            assert rootTraces.empty
+            assert path("$launchDir/nf-gc-events.tsv").readLines().count { it.startsWith('ARTIFACT_DELETED\tPRODUCE\t') } == 2
+
+            def logSummary = path("$launchDir/meta/nextflow.log").readLines().find { it.contains('reclaimed 8.0 KB (2 deleted:') }
+            assert logSummary != null
+            assert !logSummary.contains('| trace:')
+        }
+    }
+
+    test("measures >4096-entry directories in full and avoids double-counting overlapping or hardlinked outputs") {
+        when {
+            params {
+                scenario = 'accounting'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+
+            def traceFile = java.nio.file.Files.list(path("$launchDir")).withCloseable { s ->
+                s.filter { it.fileName.toString().startsWith('nf-gc-trace-') && it.fileName.toString().endsWith('.tsv') }.findFirst().orElse(null)
+            }
+            assert traceFile != null
+            def rows = java.nio.file.Files.readAllLines(traceFile).drop(1).collect { it.split('\t', -1) }
+
+            /* 4200 files * 10 B = 42000 B (not truncated at 4096 entries); hardlinked pair 10240 B counted once */
+            def dirTracked = rows.find { it[1] == 'TRACKED' && it[13].endsWith('/many_files') }
+            def dirDeleted = rows.find { it[1] == 'DELETED' && it[13].endsWith('/many_files') }
+            assert dirTracked != null && (dirTracked[7] as long) == 42000L
+            assert dirDeleted != null && (dirDeleted[7] as long) == 42000L
+
+            def linkTrackedSum = rows.findAll { it[1] == 'TRACKED' && (it[13].endsWith('/link_a.bin') || it[13].endsWith('/link_b.bin')) }.sum { it[7] as long }
+            def linkADeleted = rows.find { it[1] == 'DELETED' && it[13].endsWith('/link_a.bin') }
+            def linkBDeleted = rows.find { it[1] == 'DELETED' && it[13].endsWith('/link_b.bin') }
+            assert linkTrackedSum == 10240L
+            assert linkADeleted != null && linkBDeleted != null
+            assert (linkADeleted[7] as long) + (linkBDeleted[7] as long) == 10240L
+            /* While link_b still survives after link_a is unlinked (nlink>1 -> 0 freed), live_tracked_bytes must retain the 10240 B */
+            if( (linkADeleted[7] as long) == 0L )
+                assert (linkADeleted[8] as long) >= 10240L
+            else
+                assert (linkBDeleted[8] as long) >= 10240L
+
+            /* Overlapping outputs (bundle + bundle/payload.bin = 8192 B) counted once */
+            def overlapKeptSum = rows.findAll { it[1] == 'KEPT' && it[2] == 'OVERLAP_OUT' }.sum { it[7] as long }
+            assert overlapKeptSum == 8192L
+
+            def last = rows.last()
+            assert (last[8] as long) == 0L
+            assert (last[9] as long) == 8192L
+            assert (last[10] as long) == (42000L + 10240L + 8192L)
+        }
+    }
+
+}

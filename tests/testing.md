@@ -135,7 +135,8 @@ integration regressions rather than the normal liveness policy. This includes:
 - glob, tuple, optional, and undeclared side-file ownership;
 - concrete `publishDir` modes, `saveAs`, and `storeDir`;
 - scoped module aliases and zero-task graphs;
-- retained exact pass-through outputs whose physical storage is still owned by an upstream task.
+- retained exact pass-through outputs whose physical storage is still owned by an upstream task;
+- per-run public GC trace TSV (`nfGc.trace`, optional `nfGc.trace_dir`, `nf-gc-trace-<runName>.tsv`), end-of-run `nextflow.gc` peak-disk summary logging, and physical byte accounting across >4096-entry directories, overlapping outputs, and staggered hardlinked siblings (`tests/regression/trace.nf.test`).
 
 A normal lifecycle topology should not be duplicated in regression merely to
 restate the process or artifact policy. Every regression case runs twice without
