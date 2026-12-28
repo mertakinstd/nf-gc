@@ -70,6 +70,7 @@ final class GcProcessGraph {
         final Set<TaskProcessor> consumers = newIdentityProcessSet()
         final Set<DataflowProcessor> closureProcessors = newIdentityProcessorSet()
         boolean closureTrusted = true
+        boolean opaqueTerminal = false
     }
 
     /**
@@ -119,6 +120,7 @@ final class GcProcessGraph {
     private final Map<OutputPort, PortRouteKind> routeKinds
     private final Map<OutputPort, Set<DataflowProcessor>> runtimeClosureProcessors
     private final Set<OutputPort> globalSealPorts
+    private final Set<OutputPort> opaquePorts
 
     @PackageScope
     GcProcessGraph(
@@ -133,6 +135,7 @@ final class GcProcessGraph {
             new IdentityHashMap<TaskProcessor, Set<OutputPort>>(),
             new LinkedHashMap<OutputPort, PortRouteKind>(),
             new LinkedHashMap<OutputPort, Set<DataflowProcessor>>(),
+            new LinkedHashSet<OutputPort>(),
             new LinkedHashSet<OutputPort>()
         )
         for( TaskProcessor process : consumers.keySet() ) {
@@ -150,7 +153,8 @@ final class GcProcessGraph {
         Map<TaskProcessor, Set<OutputPort>> inputPorts,
         Map<OutputPort, PortRouteKind> routeKinds,
         Map<OutputPort, Set<DataflowProcessor>> runtimeClosureProcessors,
-        Set<OutputPort> globalSealPorts
+        Set<OutputPort> globalSealPorts,
+        Set<OutputPort> opaquePorts = Collections.<OutputPort>emptySet()
     ) {
         this.consumers = consumers
         this.producers = producers
@@ -160,6 +164,7 @@ final class GcProcessGraph {
         this.routeKinds = routeKinds
         this.runtimeClosureProcessors = runtimeClosureProcessors
         this.globalSealPorts = globalSealPorts
+        this.opaquePorts = opaquePorts ?: Collections.<OutputPort>emptySet()
     }
 
     static GcProcessGraph from(DAG dag) {
@@ -193,6 +198,7 @@ final class GcProcessGraph {
         final Map<OutputPort, PortRouteKind> routeKinds = new LinkedHashMap<>()
         final Map<OutputPort, Set<DataflowProcessor>> runtimeClosureProcessors = new LinkedHashMap<>()
         final Set<OutputPort> globalSealPorts = new LinkedHashSet<>()
+        final Set<OutputPort> opaquePorts = new LinkedHashSet<>()
 
         for( DAG.Vertex vertex : dag.vertices ) {
             final TaskProcessor process = vertex.process
@@ -254,6 +260,8 @@ final class GcProcessGraph {
                 outputPorts.get(process).add(port)
                 if( requiresGlobalSeal )
                     globalSealPorts.add(port)
+                if( route.opaqueTerminal )
+                    opaquePorts.add(port)
                 consumersByPort.put(port, portConsumers)
                 routeKinds.put(port, routeKind)
                 runtimeClosureProcessors.put(
@@ -296,7 +304,8 @@ final class GcProcessGraph {
             inputPorts,
             routeKinds,
             runtimeClosureProcessors,
-            globalSealPorts
+            globalSealPorts,
+            opaquePorts
         )
     }
 
@@ -437,6 +446,17 @@ final class GcProcessGraph {
         return port != null && globalSealPorts.contains(port)
     }
 
+    /**
+     * True when the port reaches a leaf vertex whose execution is not backed
+     * by a registered DataflowProcessor (for example a detached whenBound
+     * callback on a value-channel filter). Even Session.joinAllOperators at
+     * FLOW_COMPLETE does not join such callbacks, so artifacts on opaque ports
+     * stay retained conservatively.
+     */
+    boolean isOpaque(OutputPort port) {
+        return port != null && opaquePorts.contains(port)
+    }
+
     /** Return producer output ports backed by the exact channel object. */
     Set<OutputPort> outputPortsForChannel(Object channel) {
         if( channel == null )
@@ -543,6 +563,11 @@ final class GcProcessGraph {
             if( operators == null || operators.isEmpty() ) {
                 if( !leaf )
                     result.closureTrusted = false
+                if( !isSyntheticNode(target) ) {
+                    result.closureTrusted = false
+                    if( leaf || allSyntheticTargets(next) )
+                        result.opaqueTerminal = true
+                }
             }
             else {
                 result.closureProcessors.addAll(operators)
@@ -554,6 +579,14 @@ final class GcProcessGraph {
         if( result.closureProcessors.contains(null) )
             result.closureTrusted = false
         return result
+    }
+
+    private static boolean allSyntheticTargets(List<DAG.Edge> edges) {
+        for( DAG.Edge edge : edges ) {
+            if( edge.to != null && !isSyntheticNode(edge.to) )
+                return false
+        }
+        return true
     }
 
     /**
@@ -603,13 +636,29 @@ final class GcProcessGraph {
     }
 
     private static boolean isLeaf(DAG.Vertex vertex, Map<DAG.Vertex,List<DAG.Edge>> outgoing) {
-        if( vertex == null || vertex.process != null )
+        if( vertex == null || vertex.process != null || !isSyntheticNode(vertex) )
             return false
         final List<DataflowProcessor> operators = vertex.operators
         if( operators != null && !operators.isEmpty() )
             return false
         final List<DAG.Edge> next = outgoing.get(vertex)
         return next == null || next.isEmpty()
+    }
+
+    /**
+     * DAG$Type is package-private in Nextflow, so inspect the exposed enum via
+     * reflection without linking the inaccessible type directly.
+     */
+    private static boolean isSyntheticNode(DAG.Vertex vertex) {
+        if( vertex == null )
+            return false
+        try {
+            final Object type = vertex.getClass().getMethod('getType').invoke(vertex)
+            return type instanceof Enum && 'NODE'.equals(((Enum)type).name())
+        }
+        catch( Exception ignored ) {
+            return false
+        }
     }
 
     private static Set<TaskProcessor> findImmediateConsumers(

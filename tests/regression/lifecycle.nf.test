@@ -68,6 +68,25 @@ nextflow_pipeline {
         }
     }
 
+    test("keeps upstream input alive when a consumer exits zero with a missing output and retries") {
+        when {
+            params {
+                scenario = 'consumer_retry_missing_output'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 1
+            assert workflow.trace.succeeded().size() == 2
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def succeededConsumer = events.findLastIndexOf { it.startsWith('TASK_COMPLETE\t') && it.contains('\tRETRY_MISSING_OUTPUT_CONSUMER\t') }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tRETRY_MISSING_OUTPUT_SOURCE\t') }
+            assert succeededConsumer >= 0
+            assert deleted > succeededConsumer
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
     test("reports a missing artifact without failing the workflow") {
         when {
             params {

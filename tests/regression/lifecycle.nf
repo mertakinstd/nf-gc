@@ -80,6 +80,38 @@ process RETRY_CONSUMER {
     """
 }
 
+process RETRY_MISSING_OUTPUT_SOURCE {
+    input:
+    val sample
+
+    output:
+    path 'input.txt'
+
+    script:
+    """
+    echo retry-payload-${sample} > input.txt
+    """
+}
+
+process RETRY_MISSING_OUTPUT_CONSUMER {
+    errorStrategy 'retry'
+    maxRetries 1
+
+    input:
+    path source
+
+    output:
+    path 'done.txt'
+
+    script:
+    """
+    if [[ ${task.attempt} -eq 1 ]]; then
+        exit 0
+    fi
+    cat "$source" > done.txt
+    """
+}
+
 process MISSING_SOURCE {
     output:
     path 'victim.txt'
@@ -142,6 +174,10 @@ workflow {
     else if( params.scenario == 'retry' ) {
         RETRY_SOURCE()
         RETRY_CONSUMER(RETRY_SOURCE.out)
+    }
+    else if( params.scenario == 'consumer_retry_missing_output' ) {
+        RETRY_MISSING_OUTPUT_SOURCE(Channel.of('s1'))
+        RETRY_MISSING_OUTPUT_CONSUMER(RETRY_MISSING_OUTPUT_SOURCE.out)
     }
     else if( params.scenario == 'missing' ) {
         MISSING_SOURCE()

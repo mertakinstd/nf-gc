@@ -196,16 +196,9 @@ class GcArtifactRegistryTest extends Specification {
          * Path-to-port resolution instead of Spock's incompatible-return fallback. */
         def fastChannel = new DataflowBroadcast()
         def slowChannel = new DataflowBroadcast()
-        def fastParam = Mock(FileOutParam) { getOutChannel() >> fastChannel }
-        def slowParam = Mock(FileOutParam) { getOutChannel() >> slowChannel }
-        def outputs = new OutputsList()
-        outputs.add(fastParam)
-        outputs.add(slowParam)
-        def producerConfig = Mock(ProcessConfigV1) { getOutputs() >> outputs }
-        def producer = Mock(TaskProcessor) {
-            getName() >> 'SOURCE'
-            getConfig() >> producerConfig
-        }
+        def fastParam = fileOutParam(fastChannel)
+        def slowParam = fileOutParam(slowChannel)
+        def producer = legacyProcess('SOURCE', fastParam, slowParam)
         def fastConsumer = process('FAST')
         def slowConsumer = process('SLOW')
 
@@ -221,20 +214,7 @@ class GcArtifactRegistryTest extends Specification {
         def workDir = Files.createDirectories(tempDir.resolve('process-sibling-ports'))
         def fastArtifact = Files.writeString(workDir.resolve('fast.txt'), 'fast')
         def slowArtifact = Files.writeString(workDir.resolve('slow.txt'), 'slow')
-        def taskConfig = Mock(TaskConfig) { getPublishDir() >> Collections.emptyList() }
-        def task = Mock(TaskRun) {
-            getProcessor() >> producer
-            getCached() >> false
-            isSuccess() >> true
-            getWorkDir() >> workDir
-            getTargetDir() >> workDir
-            hasTypedInputsOutputs() >> false
-            getOutputsByType(FileOutParam) >> [(fastParam): fastArtifact, (slowParam): slowArtifact]
-            getInputFilesMap() >> Collections.emptyMap()
-            getInputs() >> Collections.emptyMap()
-            getConfig() >> taskConfig
-            getName() >> producer.name
-        }
+        def task = legacyTask(producer, workDir, outputs: [(fastParam): fastArtifact, (slowParam): slowArtifact])
 
         when:
         def update = registry.onTaskComplete(task)
@@ -473,7 +453,7 @@ class GcArtifactRegistryTest extends Specification {
         def registry = new GcArtifactRegistry(graph, null, GcMode.ARTIFACT)
         def workDir = Files.createDirectories(tempDir.resolve('artifact-port-error'))
         def artifact = Files.writeString(workDir.resolve('result.txt'), 'result')
-        def task = legacySuccessfulTask(producer, workDir, artifact)
+        def task = legacyTask(producer, workDir, outputs: [(Mock(FileOutParam)): artifact])
 
         when:
         def update = registry.onTaskComplete(task)
@@ -505,7 +485,7 @@ class GcArtifactRegistryTest extends Specification {
         registry.setWorkflowOutputPorts(graph.outputPortsOf(producer), true)
         def workDir = Files.createDirectories(tempDir.resolve('workflow-port-error'))
         def artifact = Files.writeString(workDir.resolve('result.txt'), 'result')
-        def task = legacySuccessfulTask(producer, workDir, artifact)
+        def task = legacyTask(producer, workDir, outputs: [(Mock(FileOutParam)): artifact])
 
         when:
         def update = registry.onTaskComplete(task)
@@ -590,6 +570,145 @@ class GcArtifactRegistryTest extends Specification {
         duplicate.empty
     }
 
+    def 'promotes input holds when a task reports exit success but failed finalization'() {
+        given:
+        def channel = new groovyx.gpars.dataflow.DataflowQueue()
+        def fileParam = fileOutParam(channel)
+        def producer = legacyProcess('PRODUCER', fileParam)
+        def consumer = legacyProcess('CONSUMER')
+        def port = new GcProcessGraph.OutputPort(producer, channel)
+        def registry = new GcArtifactRegistry(portGraph([(port): [consumer]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('failed-finalization-prod'))
+        def consDir = Files.createDirectories(tempDir.resolve('failed-finalization-cons'))
+        def artifact = Files.writeString(prodDir.resolve('input.txt'), 'payload')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(fileParam): artifact])
+        def failedZeroExit = legacyTask(consumer, consDir, inputFiles: ['input.txt': artifact], isFailed: true, name: 'CONSUMER (1)')
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(failedZeroExit)
+        def update = registry.onTaskComplete(failedZeroExit)
+
+        then:
+        update.keepReason == GcArtifactRegistry.KEEP_UNKNOWN
+        update.held == [artifact]
+        update.deletions.empty
+        Files.exists(artifact)
+    }
+
+    def 'coarse process fallback still waits for downstream pass-through demands'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def relayChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def relayParam = fileOutParam(relayChan)
+        def producer = process('PRODUCER')
+        def relay = legacyProcess('RELAY', relayParam)
+        def consumer = legacyProcess('CONSUMER')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def relayPort = new GcProcessGraph.OutputPort(relay, relayChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [relay], (relayPort): [consumer]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('fallback-relay-prod'))
+        def relayDir = Files.createDirectories(tempDir.resolve('fallback-relay-cons'))
+        def artifact = Files.writeString(prodDir.resolve('item.txt'), 'item')
+        /* Typed-flag task without ProcessConfigV2 yields null outputPortsByPath -> processFallback = true. */
+        def prodTask = successfulTask(producer, prodDir, [artifact] as Set<Path>)
+        def relayTask = legacyTask(relay, relayDir, outputs: [(relayParam): relayDir.resolve('item.txt')], inputFiles: ['item.txt': artifact])
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(relayTask)
+        registry.onTaskComplete(relayTask)
+        def afterProducerDepClosed = registry.onDependencyClosed(producer)
+
+        then:
+        afterProducerDepClosed.empty
+        Files.exists(artifact)
+
+        when:
+        def afterRelayClosed = registry.onOutputClosed(relayPort)
+
+        then:
+        afterRelayClosed*.path == [artifact]
+        !Files.exists(artifact)
+    }
+
+    def 'process fallback on a producer with a FALLBACK port waits for global flow seal'() {
+        given:
+        def producer = process('PRODUCER')
+        def consumer = process('CONSUMER')
+        def port = new GcProcessGraph.OutputPort(producer, new Object())
+        def graph = portGraph([(port): [consumer]], [] as Set, [(port): GcProcessGraph.PortRouteKind.FALLBACK])
+        def session = Mock(Session) {
+            getOutputs() >> Collections.emptyMap()
+            isSuccess() >> true
+        }
+        def registry = new GcArtifactRegistry(graph, session, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('fallback-port-global-seal'))
+        def artifact = Files.writeString(prodDir.resolve('item.txt'), 'item')
+        def prodTask = successfulTask(producer, prodDir, [artifact] as Set<Path>)
+
+        when:
+        registry.onTaskComplete(prodTask)
+        def afterDepClosed = registry.onDependencyClosed(producer)
+
+        then:
+        afterDepClosed.empty
+        Files.exists(artifact)
+
+        when:
+        def afterFlowComplete = registry.onFlowComplete()
+
+        then:
+        afterFlowComplete*.path == [artifact]
+        !Files.exists(artifact)
+    }
+
+    private FileOutParam fileOutParam(Object channel) {
+        return Mock(FileOutParam) {
+            getOutChannel() >> channel
+        }
+    }
+
+    private TaskProcessor legacyProcess(String name, FileOutParam... params) {
+        def outputs = new OutputsList()
+        params.each { outputs.add(it) }
+        def legacyConfig = Mock(ProcessConfigV1) {
+            getOutputs() >> outputs
+            getInputs() >> new nextflow.script.params.InputsList()
+        }
+        return Mock(TaskProcessor) {
+            getName() >> name
+            getConfig() >> legacyConfig
+        }
+    }
+
+    private TaskRun legacyTask(Map opts=[:], TaskProcessor process, Path workDir) {
+        def taskConfig = Mock(TaskConfig) {
+            getPublishDir() >> Collections.emptyList()
+        }
+        def fileOutputs = opts.outputs ?: Collections.emptyMap()
+        def stagedInputs = opts.inputFiles ?: Collections.emptyMap()
+        def failed = Boolean.TRUE.equals(opts.isFailed)
+        def taskId = opts.id
+        def taskName = opts.name ?: process.name
+        return Mock(TaskRun) {
+            getId() >> taskId
+            getProcessor() >> process
+            getCached() >> false
+            isSuccess() >> true
+            isFailed() >> failed
+            getWorkDir() >> workDir
+            getTargetDir() >> workDir
+            hasTypedInputsOutputs() >> false
+            getOutputsByType(FileOutParam) >> fileOutputs
+            getOutputs() >> Collections.emptyMap()
+            getInputFilesMap() >> stagedInputs
+            getInputs() >> Collections.emptyMap()
+            getConfig() >> taskConfig
+            getName() >> taskName
+        }
+    }
+
     private TaskProcessor process(String name) {
         return Mock(TaskProcessor) {
             getName() >> name
@@ -635,25 +754,6 @@ class GcArtifactRegistryTest extends Specification {
         }
     }
 
-    private TaskRun legacySuccessfulTask(TaskProcessor process, Path workDir, Path output) {
-        def fileParam = Mock(FileOutParam)
-        def config = Mock(TaskConfig) {
-            getPublishDir() >> Collections.emptyList()
-        }
-        return Mock(TaskRun) {
-            getProcessor() >> process
-            getCached() >> false
-            isSuccess() >> true
-            getWorkDir() >> workDir
-            getTargetDir() >> workDir
-            hasTypedInputsOutputs() >> false
-            getOutputsByType(FileOutParam) >> [(fileParam): output]
-            getInputFilesMap() >> Collections.emptyMap()
-            getConfig() >> config
-            getName() >> process.name
-        }
-    }
-
     private static GcProcessGraph graph(List<List<TaskProcessor>> edges) {
         def downstreamByProducer = new IdentityHashMap<TaskProcessor, List<TaskProcessor>>()
         edges.flatten().each { TaskProcessor process ->
@@ -677,7 +777,8 @@ class GcArtifactRegistryTest extends Specification {
     /** Process projection from explicit output ports; global-seal ports are FALLBACK routes. */
     private static GcProcessGraph portGraph(
         Map<GcProcessGraph.OutputPort, List<TaskProcessor>> portConsumers,
-        Set<GcProcessGraph.OutputPort> globalSealPorts=[] as Set
+        Set<GcProcessGraph.OutputPort> globalSealPorts=[] as Set,
+        Map<GcProcessGraph.OutputPort, GcProcessGraph.PortRouteKind> routeKindOverrides=Collections.emptyMap()
     ) {
         def consumers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
         def producers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
@@ -699,9 +800,9 @@ class GcArtifactRegistryTest extends Specification {
             register(port.producer)
             outputPorts.get(port.producer).add(port)
             consumersByPort.put(port, identityProcessSet(downstream))
-            routeKinds.put(port, globalSealPorts.contains(port)
+            routeKinds.put(port, routeKindOverrides.get(port) ?: (globalSealPorts.contains(port)
                 ? GcProcessGraph.PortRouteKind.FALLBACK
-                : downstream.isEmpty() ? GcProcessGraph.PortRouteKind.TERMINAL : GcProcessGraph.PortRouteKind.DIRECT)
+                : downstream.isEmpty() ? GcProcessGraph.PortRouteKind.TERMINAL : GcProcessGraph.PortRouteKind.DIRECT))
             runtimeClosure.put(port, Collections.emptySet())
             downstream.each { TaskProcessor consumer ->
                 register(consumer)
@@ -719,7 +820,8 @@ class GcArtifactRegistryTest extends Specification {
             inputPorts,
             routeKinds,
             runtimeClosure,
-            new LinkedHashSet<GcProcessGraph.OutputPort>(globalSealPorts.findAll { consumersByPort.containsKey(it) })
+            new LinkedHashSet<GcProcessGraph.OutputPort>(globalSealPorts.findAll { consumersByPort.containsKey(it) }),
+            Collections.emptySet()
         )
     }
 

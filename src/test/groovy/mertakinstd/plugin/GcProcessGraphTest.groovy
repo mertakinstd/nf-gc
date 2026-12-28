@@ -260,7 +260,86 @@ class GcProcessGraphTest extends Specification {
         expect:
         port != null
         graph.isTerminal(port)
+        !graph.isOpaque(port)
         graph.consumersOf(port).empty
+    }
+
+    def 'distinguishes synthetic NODE leaves from detached empty-operator leaves in a real DAG'() {
+        given:
+        def unusedChannel = new groovyx.gpars.dataflow.DataflowVariable()
+        def filteredChannel = new groovyx.gpars.dataflow.DataflowVariable()
+        def filterOutput = new groovyx.gpars.dataflow.DataflowVariable()
+        def mixedChannel = new groovyx.gpars.dataflow.DataflowVariable()
+        def mixedFilterOutput = new groovyx.gpars.dataflow.DataflowVariable()
+        def chainedChannel = new groovyx.gpars.dataflow.DataflowVariable()
+        def chainedFilterOutput = new groovyx.gpars.dataflow.DataflowVariable()
+        def outputs = outputsList(
+            outParam('unused', unusedChannel),
+            outParam('filtered', filteredChannel),
+            outParam('mixed', mixedChannel),
+            outParam('chained', chainedChannel)
+        )
+        def producer = Mock(TaskProcessor) {
+            getName() >> 'SOURCE'
+            getConfig() >> Mock(ProcessConfigV1) { getOutputs() >> outputs }
+        }
+        def consumer = process('CONSUMER')
+        def chainedConsumer = process('CHAINED_CONSUMER')
+        def realDag = new DAG()
+        realDag.addProcessNode('SOURCE', inputsList('in', new groovyx.gpars.dataflow.DataflowVariable()), outputs, producer)
+        realDag.addProcessNode('CONSUMER', inputsList('mixed_in', mixedChannel), outputsList(outParam('done', new groovyx.gpars.dataflow.DataflowVariable())), consumer)
+        realDag.addProcessNode('CHAINED_CONSUMER', inputsList('chained_in', chainedFilterOutput), outputsList(outParam('chained_done', new groovyx.gpars.dataflow.DataflowVariable())), chainedConsumer)
+        realDag.addOperatorNode('filter', filteredChannel, filterOutput, [])
+        realDag.addOperatorNode('filter', mixedChannel, mixedFilterOutput, [])
+        realDag.addOperatorNode('filter', chainedChannel, chainedFilterOutput, [])
+        realDag.normalize()
+
+        when:
+        def graph = GcProcessGraph.from(realDag)
+        def unusedPort = graph.outputPort(producer, unusedChannel)
+        def filteredPort = graph.outputPort(producer, filteredChannel)
+        def mixedPort = graph.outputPort(producer, mixedChannel)
+        def chainedPort = graph.outputPort(producer, chainedChannel)
+
+        then:
+        graph.isTerminal(unusedPort)
+        !graph.isOpaque(unusedPort)
+
+        !graph.isTerminal(filteredPort)
+        graph.routeKind(filteredPort) == GcProcessGraph.PortRouteKind.FALLBACK
+        graph.runtimeClosureProcessorsOf(filteredPort).empty
+        graph.isOpaque(filteredPort)
+
+        !graph.isTerminal(mixedPort)
+        graph.consumersOf(mixedPort) == ([consumer] as Set)
+        graph.isOpaque(mixedPort)
+
+        !graph.isTerminal(chainedPort)
+        graph.consumersOf(chainedPort) == ([chainedConsumer] as Set)
+        !graph.isOpaque(chainedPort)
+    }
+
+    private OutParam outParam(String name, Object channel) {
+        return Mock(OutParam) {
+            getOutChannel() >> channel
+            getChannelTopicName() >> null
+            getName() >> name
+        }
+    }
+
+    private static OutputsList outputsList(OutParam... params) {
+        def list = new OutputsList()
+        params.each { list.add(it) }
+        return list
+    }
+
+    private nextflow.script.params.InputsList inputsList(String name, Object channel) {
+        def list = new nextflow.script.params.InputsList()
+        list.add(Mock(nextflow.script.params.InParam) {
+            getRawChannel() >> channel
+            getName() >> name
+        })
+        return list
     }
 
     private TaskProcessor process(String name) {

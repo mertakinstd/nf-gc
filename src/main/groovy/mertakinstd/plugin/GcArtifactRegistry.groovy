@@ -377,7 +377,7 @@ final class GcArtifactRegistry {
             return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_CACHED)
         }
 
-        if( !task.isSuccess() ) {
+        if( !task.isSuccess() || task.isFailed() ) {
             /* A failed task may be retried after its process operator has already
              * stopped. Promote concrete reservations to the coarse process fallback
              * rather than inventing retry lifecycle state here. */
@@ -643,6 +643,8 @@ final class GcArtifactRegistry {
             if( ports == null || ports.isEmpty() ) {
                 state.processFallback = true
                 state.fallbackRequiresGlobalSeal = processMayRequireGlobalSeal(process)
+                if( processHasOpaquePort(process) )
+                    state.unknownRetained = true
             }
             else {
                 addArtifactDemands(state, ports)
@@ -681,10 +683,17 @@ final class GcArtifactRegistry {
             return true
 
         for( GcProcessGraph.OutputPort port : ports ) {
-            if( graph.requiresGlobalSeal(port) )
+            if( graph.requiresGlobalSeal(port) || graph.routeKind(port) == GcProcessGraph.PortRouteKind.FALLBACK )
                 return true
-            if( graph.routeKind(port) == GcProcessGraph.PortRouteKind.FALLBACK
-                    && graph.consumersOf(port).isEmpty() )
+        }
+        return false
+    }
+
+    private boolean processHasOpaquePort(TaskProcessor process) {
+        if( process == null )
+            return false
+        for( GcProcessGraph.OutputPort port : graph.outputPortsOf(process) ) {
+            if( graph.isOpaque(port) )
                 return true
         }
         return false
@@ -751,8 +760,16 @@ final class GcArtifactRegistry {
             return
 
         for( GcProcessGraph.OutputPort port : ports ) {
-            if( port == null || state.demands.containsKey(port) )
+            if( port == null )
                 continue
+            if( graph.isOpaque(port) )
+                state.unknownRetained = true
+            final PortDemand existing = state.demands.get(port)
+            if( existing != null ) {
+                if( existing.kind == DemandKind.DIRECT )
+                    existing.ambiguous = true
+                continue
+            }
 
             final DemandKind kind = demandKind(port)
             final PortDemand demand = new PortDemand(port, kind, graph.consumersOf(port))
@@ -937,9 +954,10 @@ final class GcArtifactRegistry {
         if( flowComplete )
             return true
         if( state.processFallback ) {
-            if( state.fallbackRequiresGlobalSeal )
+            if( state.fallbackRequiresGlobalSeal || !dependencyClosed.contains(state.owner) )
                 return false
-            return dependencyClosed.contains(state.owner)
+            if( state.demands.isEmpty() )
+                return true
         }
         if( state.demands.isEmpty() )
             return false
@@ -1001,11 +1019,15 @@ final class GcArtifactRegistry {
             return outputPortsClosed.contains(demand.port)
 
         case DemandKind.FALLBACK:
+            if( graph.routeKind(demand.port) == GcProcessGraph.PortRouteKind.DIRECT )
+                return outputPortsClosed.contains(demand.port)
+
+            if( !runtimeSealedPorts.contains(demand.port) )
+                return false
             if( demand.expectedConsumers.isEmpty() )
-                return runtimeSealedPorts.contains(demand.port)
+                return true
 
             return (!hasUnsafeReservationConsumer(demand.expectedConsumers)
-                    && runtimeSealedPorts.contains(demand.port)
                     && hasConcreteRuntimeConsumer(state, demand))
                 || outputPortsClosed.contains(demand.port)
 
@@ -1719,6 +1741,10 @@ final class GcArtifactRegistry {
         if( source == null || holder == null )
             return false
 
+        if( processHasOpaquePort(holder) ) {
+            retainArtifactConservatively(source)
+            return false
+        }
         if( processMayRequireGlobalSeal(holder) ) {
             if( flowComplete )
                 return false

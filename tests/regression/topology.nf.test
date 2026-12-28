@@ -53,4 +53,60 @@ nextflow_pipeline {
         }
     }
 
+    test("waits for an operator-only sink when a port fans out to both a process and an operator") {
+        when {
+            params {
+                scenario = 'mixed_fanout_operator_sink'
+                sink_out = "$launchDir/operator-sink.txt"
+            }
+        }
+        then {
+            assert workflow.success
+            assert path(params.sink_out).text.trim() == 'mixed-payload-s1'
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def consumerComplete = events.findIndexOf { it.startsWith('TASK_COMPLETE\t') && it.contains('\tMIXED_FANOUT_CONSUMER\t') }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tMIXED_FANOUT_SOURCE\t') }
+            def flowComplete = events.findIndexOf { it == 'FLOW_COMPLETE' }
+            assert consumerComplete >= 0
+            assert deleted > consumerComplete
+            assert flowComplete > deleted
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    test("retains a value-channel output when a detached filter leaf sits alongside a process consumer") {
+        when {
+            params {
+                scenario = 'value_filter_leaf'
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def tracked = events.find { it.startsWith('ARTIFACT_TRACKED\tVALUE_FILTER_SOURCE\t') }
+            assert tracked != null
+            def artifact = path(tracked.split('\t', 3)[2])
+            assert !events.any { it.startsWith('ARTIFACT_DELETED\tVALUE_FILTER_SOURCE\t') }
+            assert java.nio.file.Files.exists(artifact, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    test("keeps a repeatedly relayed backing path alive until every consumer instance completes") {
+        when {
+            params {
+                scenario = 'repeated_relay_emission'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def consumerCompletions = events.findIndexValues { it.startsWith('TASK_COMPLETE\t') && it.contains('\tREPEAT_CONSUMER\t') }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tREPEAT_RELAY_SOURCE\t') }
+            assert consumerCompletions.size() == 2
+            assert deleted > consumerCompletions.max()
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
 }
