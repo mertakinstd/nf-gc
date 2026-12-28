@@ -404,6 +404,29 @@ nextflow_pipeline {
         }
     }
 
+    test("retains an upstream backing artifact referenced by a symlink inside a published directory output") {
+        when {
+            params {
+                scenario = 'directory_internal_symlink_publish'
+                publish_dir = "$launchDir/dir-symlink-backing-published"
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SYMLINK_BACKING_SOURCE'
+            }
+            assert sourceComplete != null
+
+            def sourceDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source-dir')
+            assert java.nio.file.Files.exists(sourceDir.resolve('item.txt'), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert !events.any { it == "ARTIFACT_DELETED\tSYMLINK_BACKING_SOURCE\t${sourceDir}" }
+            assert path("$launchDir/dir-symlink-backing-published/bundle/linked-source/item.txt").exists()
+        }
+    }
+
     test("keeps storeDir outputs outside task work ownership") {
         when {
             params {

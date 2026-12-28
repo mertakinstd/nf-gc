@@ -431,6 +431,33 @@ process FAST_DIR_READER {
     """
 }
 
+process ENCLOSING_DIR_STAGE {
+    input:
+    path 'bundle/source.txt'
+
+    output:
+    path 'bundle'
+
+    script:
+    """
+    echo note > bundle/note.txt
+    """
+}
+
+process READ_LATE_BUNDLE {
+    input:
+    path bundle
+
+    output:
+    path 'consumed.txt'
+
+    script:
+    """
+    sleep 2
+    cat "$bundle/source.txt" "$bundle/note.txt" > consumed.txt
+    """
+}
+
 workflow {
     if( params.scenario in ['external_default', 'external_stage_copy', 'external_reemit', 'staged_multi_output'] ) {
         external = file(params.external_path)
@@ -546,5 +573,10 @@ workflow {
         GENERATED_DIRECTORY_SOURCE()
         FAST_DIR_READER(GENERATED_DIRECTORY_SOURCE.out)
         READ_LATE(GENERATED_DIRECTORY_SOURCE.out.map { dir -> dir.resolve('item.txt') })
+    }
+    else if( params.scenario == 'directory_enclosing_staged_input' ) {
+        GENERATED_SOURCE()
+        ENCLOSING_DIR_STAGE(GENERATED_SOURCE.out)
+        READ_LATE_BUNDLE(ENCLOSING_DIR_STAGE.out)
     }
 }

@@ -155,6 +155,22 @@ process SYMLINK_BACKING_PUBLISH {
     """
 }
 
+process DIRECTORY_INTERNAL_SYMLINK_PUBLISH {
+    publishDir params.publish_dir, mode: 'symlink'
+
+    input:
+    path source_dir
+
+    output:
+    path 'bundle'
+
+    script:
+    """
+    mkdir bundle
+    ln -s "../$source_dir" bundle/linked-source
+    """
+}
+
 process STORE_SOURCE {
     storeDir params.store_dir
 
@@ -240,6 +256,10 @@ workflow {
     else if( params.scenario == 'symlink_backing_publish' ) {
         SYMLINK_BACKING_SOURCE()
         SYMLINK_BACKING_PUBLISH(SYMLINK_BACKING_SOURCE.out)
+    }
+    else if( params.scenario == 'directory_internal_symlink_publish' ) {
+        SYMLINK_BACKING_SOURCE()
+        DIRECTORY_INTERNAL_SYMLINK_PUBLISH(SYMLINK_BACKING_SOURCE.out)
     }
     else if( params.scenario == 'store_dir' ) {
         STORE_SOURCE()

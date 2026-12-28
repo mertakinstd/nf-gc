@@ -505,7 +505,8 @@ final class GcArtifactRegistry {
         final TaskOutputPlan plan = new TaskOutputPlan()
         final Set<Path> outputs = outputPaths(task)
         final Set<Path> realizedOutputs = realizedOutputPaths(outputs, workDir)
-        plan.nonIndependentOutputs.addAll(nonIndependentOutputPaths(realizedOutputs, workDir))
+        final Map<Path, DirectorySymlinkScan> directoryScans = scanRealDirectoryOutputs(realizedOutputs)
+        plan.nonIndependentOutputs.addAll(nonIndependentOutputPaths(realizedOutputs, workDir, directoryScans))
         plan.filesystemFallback = !plan.nonIndependentOutputs.isEmpty()
 
         for( Path artifact : realizedOutputs ) {
@@ -518,6 +519,13 @@ final class GcArtifactRegistry {
                     plan.filesystemFallback = true
                 }
                 continue
+            }
+            for( Map.Entry<Path,Path> entry : stagedInputs.entrySet() ) {
+                final Path stagedPath = entry.key
+                if( stagedPath != null && stagedPath.startsWith(artifact) && !stagedPath.equals(artifact) ) {
+                    plan.ambiguousPassThroughSources.add(entry.value)
+                    plan.filesystemFallback = true
+                }
             }
             plan.ownedOutputs.add(artifact)
         }
@@ -534,7 +542,7 @@ final class GcArtifactRegistry {
          * Staged pass-through symlinks are represented by their exact source Path.
          * Checking inputSources as well covers the case where a fast consumer
          * finishes before the upstream producer's onTaskComplete registers ownership. */
-        if( retainSymlinkBackingArtifacts(plan.ownedOutputs, workDir, inputSources) )
+        if( retainSymlinkBackingArtifacts(plan.ownedOutputs, workDir, inputSources, stagedInputs, directoryScans) )
             plan.filesystemFallback = true
 
         if( !workflowOutputProvenanceTrusted ) {
@@ -1557,7 +1565,11 @@ final class GcArtifactRegistry {
      * ancestor, and declared outputs backing another declared symlink are kept
      * conservatively rather than introducing a hierarchy/alias graph.
      */
-    private static Set<Path> nonIndependentOutputPaths(Collection<Path> paths, Path workDir) {
+    private static Set<Path> nonIndependentOutputPaths(
+        Collection<Path> paths,
+        Path workDir,
+        Map<Path, DirectorySymlinkScan> directoryScans
+    ) {
         if( paths == null || paths.isEmpty() )
             return Collections.emptySet()
 
@@ -1599,6 +1611,27 @@ final class GcArtifactRegistry {
                 }
             }
         }
+
+        if( directoryScans != null && !directoryScans.isEmpty() && values.size() > 1 ) {
+            for( Map.Entry<Path, DirectorySymlinkScan> entry : directoryScans.entrySet() ) {
+                final Path dir = entry.key
+                final DirectorySymlinkScan scan = entry.value
+                if( scan.uncertain ) {
+                    result.addAll(values)
+                    continue
+                }
+                for( Path target : scan.targets ) {
+                    for( Path other : values ) {
+                        if( other.equals(dir) )
+                            continue
+                        if( physicalTreesOverlap(target, other, true) ) {
+                            result.add(dir)
+                            result.add(other)
+                        }
+                    }
+                }
+            }
+        }
         return result
     }
 
@@ -1608,12 +1641,41 @@ final class GcArtifactRegistry {
         return left.equals(right) || left.startsWith(right) || right.startsWith(left)
     }
 
-    private boolean retainSymlinkBackingArtifacts(Collection<Path> outputs, Path workDir, Collection<Path> inputSources) {
-        final Set<Path> targets = symlinkBackedTargets(outputs, workDir)
-        if( targets.isEmpty() )
-            return false
+    private boolean retainSymlinkBackingArtifacts(
+        Collection<Path> outputs,
+        Path workDir,
+        Collection<Path> inputSources,
+        Map<Path,Path> stagedInputs,
+        Map<Path, DirectorySymlinkScan> directoryScans
+    ) {
+        final Set<Path> targets = new LinkedHashSet<>(symlinkBackedTargets(outputs, workDir))
+        boolean uncertainDirectory = false
+        if( directoryScans != null && !directoryScans.isEmpty() && outputs != null ) {
+            for( Path artifact : outputs ) {
+                final DirectorySymlinkScan scan = directoryScans.get(artifact)
+                if( scan == null )
+                    continue
+                if( scan.uncertain )
+                    uncertainDirectory = true
+                for( Path target : scan.targets ) {
+                    targets.add(target)
+                    final StagedInputMatch stagedMatch = stagedInputMatch(target, stagedInputs)
+                    if( stagedMatch != null )
+                        targets.add(stagedMatch.source)
+                }
+            }
+        }
 
         boolean retained = false
+        if( uncertainDirectory && inputSources != null ) {
+            for( Path source : inputSources ) {
+                retainArtifactConservatively(source)
+                retained = true
+            }
+        }
+        if( targets.isEmpty() )
+            return retained
+
         for( Path source : new ArrayList<Path>(ownerByArtifact.keySet()) ) {
             if( !overlapsAnyPhysicalTree(source, targets) )
                 continue
@@ -1629,6 +1691,71 @@ final class GcArtifactRegistry {
             }
         }
         return retained
+    }
+
+    private static Map<Path, DirectorySymlinkScan> scanRealDirectoryOutputs(Collection<Path> paths) {
+        if( paths == null || paths.isEmpty() )
+            return Collections.emptyMap()
+
+        Map<Path, DirectorySymlinkScan> result = null
+        for( Path path : paths ) {
+            if( path == null || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) )
+                continue
+            if( result == null )
+                result = new LinkedHashMap<>()
+            result.put(path, scanDirectorySymlinks(path))
+        }
+        return result == null ? Collections.<Path, DirectorySymlinkScan>emptyMap() : result
+    }
+
+    private static DirectorySymlinkScan scanDirectorySymlinks(Path root) {
+        final Set<Path> targets = new LinkedHashSet<>()
+        final boolean[] uncertain = new boolean[1]
+        try {
+            Files.walkFileTree(
+                root,
+                new SimpleFileVisitor<Path>() {
+                    @Override
+                    FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                        if( attrs != null && attrs.isSymbolicLink() ) {
+                            final Path target = symbolicLinkTarget(file)
+                            if( target == null )
+                                uncertain[0] = true
+                            else
+                                targets.add(target)
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    @Override
+                    FileVisitResult visitFileFailed(Path file, IOException exc) {
+                        uncertain[0] = true
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    @Override
+                    FileVisitResult postVisitDirectory(Path dir, IOException exc) {
+                        if( exc != null )
+                            uncertain[0] = true
+                        return FileVisitResult.CONTINUE
+                    }
+                }
+            )
+        }
+        catch( Exception ignored ) {
+            uncertain[0] = true
+        }
+        return new DirectorySymlinkScan(targets, uncertain[0])
+    }
+
+    private static final class DirectorySymlinkScan {
+        final Set<Path> targets
+        final boolean uncertain
+
+        DirectorySymlinkScan(Set<Path> targets, boolean uncertain) {
+            this.targets = targets
+            this.uncertain = uncertain
+        }
     }
 
     private static Set<Path> symlinkBackedTargets(Collection<Path> outputs, Path workDir) {

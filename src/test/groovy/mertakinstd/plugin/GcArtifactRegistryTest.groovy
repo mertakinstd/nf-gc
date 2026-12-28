@@ -785,6 +785,106 @@ class GcArtifactRegistryTest extends Specification {
         !Files.exists(artifact)
     }
 
+    def 'retains intra-task sibling output aliased by a symlink inside a directory output'() {
+        given:
+        def producer = process('PRODUCER')
+        def consumer = process('CONSUMER')
+        def registry = new GcArtifactRegistry(graph([[producer, consumer]]), null, GcMode.ARTIFACT)
+        def workDir = Files.createDirectories(tempDir.resolve('dir-symlink-sibling'))
+        def data = Files.writeString(workDir.resolve('data.txt'), 'payload')
+        def independent = Files.writeString(workDir.resolve('independent.txt'), 'free')
+        def bundle = Files.createDirectories(workDir.resolve('bundle'))
+        Files.createSymbolicLink(bundle.resolve('link.txt'), Path.of('../data.txt'))
+        def task = successfulTask(producer, workDir, [bundle, data, independent] as Set<Path>)
+
+        when:
+        def update = registry.onTaskComplete(task)
+        def deletions = registry.onDependencyClosed(producer)
+
+        then:
+        update.tracked == [independent]
+        deletions*.path == [independent]
+        Files.exists(data, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        Files.exists(bundle, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        !Files.exists(independent, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+
+    def 'retains input sources conservatively when a directory output cannot be scanned completely'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def packager = legacyProcess('PACKAGER')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [packager]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('unreadable-dir-prod'))
+        def packDir = Files.createDirectories(tempDir.resolve('unreadable-dir-pack'))
+        def source = Files.writeString(prodDir.resolve('source.txt'), 'payload')
+        def bundle = Files.createDirectories(packDir.resolve('bundle'))
+        def locked = Files.createDirectories(bundle.resolve('locked'))
+        Files.writeString(locked.resolve('hidden.txt'), 'secret')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): source])
+        def packTask = successfulTask(packager, packDir, [bundle] as Set<Path>, ['source.txt': source])
+        locked.toFile().setReadable(false, false)
+        locked.toFile().setExecutable(false, false)
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(packTask)
+        registry.onTaskComplete(packTask)
+        def afterPortClosed = registry.onOutputClosed(prodPort)
+
+        then:
+        afterPortClosed.empty
+        Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+        cleanup:
+        locked.toFile().setReadable(true, false)
+        locked.toFile().setExecutable(true, false)
+    }
+
+    def 'reclaims upstream input and sibling output when a task produces a large directory (>4096 files)'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def dirChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def sibChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def dirParam = fileOutParam(dirChan)
+        def sibParam = fileOutParam(sibChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def packager = legacyProcess('PACKAGER', dirParam, sibParam)
+        def consumer = legacyProcess('CONSUMER')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def dirPort = new GcProcessGraph.OutputPort(packager, dirChan)
+        def sibPort = new GcProcessGraph.OutputPort(packager, sibChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [packager], (dirPort): [consumer], (sibPort): [consumer]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('large-dir-prod'))
+        def packDir = Files.createDirectories(tempDir.resolve('large-dir-pack'))
+        def source = Files.writeString(prodDir.resolve('source.txt'), 'payload')
+        def bigDir = Files.createDirectories(packDir.resolve('big_dir'))
+        for( int i = 0; i < 4100; i++ )
+            Files.createFile(bigDir.resolve("f${i}.txt"))
+        def sibling = Files.writeString(packDir.resolve('sibling.txt'), 'side')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): source])
+        def packTask = legacyTask(packager, packDir, outputs: [(dirParam): bigDir, (sibParam): sibling], inputFiles: ['source.txt': source])
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(packTask)
+        def packUpdate = registry.onTaskComplete(packTask)
+        def afterDirClosed = registry.onOutputClosed(dirPort)
+        def afterSibClosed = registry.onOutputClosed(sibPort)
+
+        then:
+        packUpdate.deletions*.path == [source]
+        !Files.exists(source)
+        packUpdate.tracked as Set == ([bigDir, sibling] as Set)
+        afterDirClosed*.path == [bigDir]
+        afterSibClosed*.path == [sibling]
+        !Files.exists(bigDir)
+        !Files.exists(sibling)
+    }
+
     private FileOutParam fileOutParam(Object channel) {
         return Mock(FileOutParam) {
             getOutChannel() >> channel

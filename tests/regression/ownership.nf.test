@@ -488,4 +488,33 @@ nextflow_pipeline {
         }
     }
 
+    test("retains an upstream artifact staged inside a declared directory output") {
+        when {
+            params {
+                scenario = 'directory_enclosing_staged_input'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'GENERATED_SOURCE'
+            }
+            assert sourceComplete != null
+            def source = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source.txt')
+            assert java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert !events.any { it == "ARTIFACT_DELETED\tGENERATED_SOURCE\t${source}" }
+
+            def readLateComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE_BUNDLE'
+            }
+            def bundleDeleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tENCLOSING_DIR_STAGE\t') }
+            assert readLateComplete >= 0
+            assert bundleDeleted > readLateComplete
+        }
+    }
+
 }
