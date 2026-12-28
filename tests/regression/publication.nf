@@ -167,6 +167,18 @@ process STORE_SOURCE {
     """
 }
 
+process SAVEAS_NONFATAL_PUBLISH {
+    publishDir params.publish_dir, mode: 'copy', saveAs: { null }, failOnError: false
+
+    output:
+    path 'kept.txt'
+
+    script:
+    """
+    echo nonfatal-keep > kept.txt
+    """
+}
+
 process CONSUME_ONE {
     input:
     path source
@@ -232,5 +244,9 @@ workflow {
     else if( params.scenario == 'store_dir' ) {
         STORE_SOURCE()
         CONSUME_ONE(STORE_SOURCE.out)
+    }
+    else if( params.scenario == 'saveas_nonfatal_retained' ) {
+        SAVEAS_NONFATAL_PUBLISH()
+        CONSUME_ONE(SAVEAS_NONFATAL_PUBLISH.out)
     }
 }

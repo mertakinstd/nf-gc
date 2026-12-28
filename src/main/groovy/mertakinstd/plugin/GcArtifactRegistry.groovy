@@ -42,6 +42,7 @@ import nextflow.Session
 import nextflow.extension.CH
 import nextflow.file.FileHelper
 import nextflow.processor.PublishDir
+import nextflow.processor.TaskId
 import nextflow.processor.TaskPath
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
@@ -223,7 +224,8 @@ final class GcArtifactRegistry {
     private final Set<TaskProcessor> terminatedProcesses = newIdentityProcessSet()
     private final Set<GcProcessGraph.OutputPort> outputPortsClosed = new LinkedHashSet<>()
     private final Set<TaskRun> pendingTasks = newIdentityTaskSet()
-    private final Set<TaskRun> completedTasks = newIdentityTaskSet()
+    private final Set<TaskId> completedTaskIds = new LinkedHashSet<>()
+    private final Set<TaskRun> completedTasksWithoutId = newIdentityTaskSet()
     private final Set<TaskProcessor> unsafeReservationConsumers = newIdentityProcessSet()
 
     /* Shared concrete-Path liveness state. */
@@ -280,10 +282,12 @@ final class GcArtifactRegistry {
         if( path == null )
             return
 
-        publishedSources.add(path)
         final Path backing = deferredPublicationBackings.remove(path)
-        if( backing != null )
+        if( backing != null ) {
             retainPublishedArtifact(backing)
+            return
+        }
+        publishedSources.add(path)
     }
 
     /**
@@ -307,6 +311,7 @@ final class GcArtifactRegistry {
         flowComplete = true
         deferredPublicationBackings.clear()
         globalHeldArtifacts.clear()
+        publishedSources.clear()
 
         if( !workflowOutputProvenanceTrusted )
             return Collections.emptyList()
@@ -330,7 +335,7 @@ final class GcArtifactRegistry {
     private void reserveTaskInputs(TaskRun task) {
         if( task == null || task.processor == null || !graph.contains(task.processor) )
             return
-        if( !pendingTasks.add(task) )
+        if( isTaskCompleted(task) || !pendingTasks.add(task) )
             return
 
         final Set<Path> sources
@@ -352,7 +357,7 @@ final class GcArtifactRegistry {
             return emptyUpdate(task?.processor, KEEP_UNKNOWN)
 
         final TaskProcessor process = task.processor
-        if( !completedTasks.add(task) )
+        if( !markTaskCompleted(task) )
             return emptyUpdate(process)
         pendingTasks.remove(task)
 
@@ -416,7 +421,7 @@ final class GcArtifactRegistry {
             return Collections.emptyList()
         if( !graph.contains(task.processor) )
             return Collections.emptyList()
-        if( !completedTasks.add(task) )
+        if( !markTaskCompleted(task) )
             return Collections.emptyList()
         pendingTasks.remove(task)
 
@@ -569,14 +574,19 @@ final class GcArtifactRegistry {
         final Path targetDir = normalize(task.targetDir, null)
         plan.targetDirUnsafe = targetDir == null || !targetDir.equals(workDir)
 
-        /* publishDir sees only realized work-directory outputs; a typed
-         * pass-through emitted as its upstream Path is never published. */
-        final Set<Path> publicationCandidates = new LinkedHashSet<>(plan.ownedOutputs)
-        for( Path declaration : plan.exactPassThrough.keySet() ) {
-            if( realizedOutputs.contains(declaration) )
-                publicationCandidates.add(declaration)
+        if( plan.targetDirUnsafe ) {
+            plan.publication = new PublicationProtection()
         }
-        plan.publication = publicationProtection(task, publicationCandidates)
+        else {
+            /* publishDir sees only realized work-directory outputs; a typed
+             * pass-through emitted as its upstream Path is never published. */
+            final Set<Path> publicationCandidates = new LinkedHashSet<>(plan.ownedOutputs)
+            for( Path declaration : plan.exactPassThrough.keySet() ) {
+                if( realizedOutputs.contains(declaration) )
+                    publicationCandidates.add(declaration)
+            }
+            plan.publication = publicationProtection(task, publicationCandidates)
+        }
 
         /* This is the single owned-Path eligibility set consumed by both modes.
          * Liveness may differ after this point; permanent retention must not. */
@@ -675,13 +685,13 @@ final class GcArtifactRegistry {
 
         final List<DeletionResult> releasedInputDeletions = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true)
 
+        if( plan.targetDirUnsafe )
+            return update(process, Collections.<Path>emptyList(), newlyHeld, releasedInputDeletions, KEEP_TARGET_DIR)
+
         if( !plan.ownedOutputs.isEmpty() && plan.lifecycleCandidates.isEmpty() ) {
             final String reason = plan.filesystemFallback ? KEEP_UNKNOWN : KEEP_PUBLISH_DIR
             return update(process, Collections.<Path>emptyList(), newlyHeld, releasedInputDeletions, reason)
         }
-
-        if( plan.targetDirUnsafe )
-            return update(process, Collections.<Path>emptyList(), newlyHeld, releasedInputDeletions, KEEP_TARGET_DIR)
 
         final List<Path> newlyTracked = new ArrayList<>()
         final List<Path> candidates = new ArrayList<>()
@@ -985,10 +995,17 @@ final class GcArtifactRegistry {
         Set<Path> candidates,
         boolean satisfyDemand
     ) {
+        final Path sessionWorkDir = sessionWorkDir()
         for( Path path : candidates ) {
-            final ArtifactState state = stateFor(path)
-            if( satisfyDemand )
-                state.completedConsumers.add(task.processor)
+            if( satisfyDemand ) {
+                final ArtifactState existing = artifactStates.get(path)
+                if( existing != null ) {
+                    existing.completedConsumers.add(task.processor)
+                }
+                else if( sessionWorkDir == null || path.startsWith(sessionWorkDir) ) {
+                    stateFor(path).completedConsumers.add(task.processor)
+                }
+            }
         }
 
         releaseTaskHolds(task)
@@ -1123,7 +1140,9 @@ final class GcArtifactRegistry {
 
             final DeletionResult result = deleteArtifact(state.owner, path)
             results.add(result)
-            if( result.status != DeleteStatus.FAILED )
+            if( result.status == DeleteStatus.FAILED )
+                state.unknownRetained = true
+            else
                 removeArtifactState(state)
         }
         return results
@@ -1140,6 +1159,8 @@ final class GcArtifactRegistry {
     }
 
     private boolean hasTrackedDescendant(Path parent) {
+        if( Files.isRegularFile(parent, LinkOption.NOFOLLOW_LINKS) )
+            return false
         for( ArtifactState other : artifactStates.values() ) {
             if( other.path.equals(parent) || !other.path.startsWith(parent) )
                 continue
@@ -1445,7 +1466,8 @@ final class GcArtifactRegistry {
                 return null
 
             final List<Path> paths = new ArrayList<>()
-            if( !appendTypedOutputPaths(values.get(output), paths) )
+            final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object,Boolean>())
+            if( !appendTypedOutputPaths(values.get(output), paths, seen) )
                 return null
             for( Path raw : paths ) {
                 final Path path = normalize(raw, workDir)
@@ -1484,7 +1506,7 @@ final class GcArtifactRegistry {
     }
 
     /** Return false when a value may hold Paths that cannot be enumerated. */
-    private static boolean appendTypedOutputPaths(Object value, Collection<Path> result) {
+    private static boolean appendTypedOutputPaths(Object value, Collection<Path> result, Set<Object> seen) {
         if( value == null || value instanceof CharSequence || value instanceof Number
                 || value instanceof Boolean || value instanceof Character || value instanceof Enum )
             return true
@@ -1493,16 +1515,20 @@ final class GcArtifactRegistry {
             return true
         }
         if( value instanceof Map ) {
+            if( !seen.add(value) )
+                return true
             for( Object rawEntry : ((Map)value).entrySet() ) {
                 final Map.Entry entry = (Map.Entry)rawEntry
-                if( !appendTypedOutputPaths(entry.key, result) || !appendTypedOutputPaths(entry.value, result) )
+                if( !appendTypedOutputPaths(entry.key, result, seen) || !appendTypedOutputPaths(entry.value, result, seen) )
                     return false
             }
             return true
         }
         if( value instanceof Collection ) {
+            if( !seen.add(value) )
+                return true
             for( Object item : (Collection)value ) {
-                if( !appendTypedOutputPaths(item, result) )
+                if( !appendTypedOutputPaths(item, result, seen) )
                     return false
             }
             return true
@@ -1957,10 +1983,12 @@ final class GcArtifactRegistry {
     }
 
     private static DeletionResult deleteArtifact(TaskProcessor process, Path path) {
-        if( !Files.exists(path, LinkOption.NOFOLLOW_LINKS) )
-            return new DeletionResult(process, path, DeleteStatus.MISSING)
-
         try {
+            if( Files.notExists(path, LinkOption.NOFOLLOW_LINKS) )
+                return new DeletionResult(process, path, DeleteStatus.MISSING)
+            if( !Files.exists(path, LinkOption.NOFOLLOW_LINKS) )
+                return new DeletionResult(process, path, DeleteStatus.FAILED, "Could not verify existence of ${path}")
+
             Files.walkFileTree(path, new SimpleFileVisitor<Path>() {
                 @Override
                 FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
@@ -1978,9 +2006,23 @@ final class GcArtifactRegistry {
             })
             return new DeletionResult(process, path, DeleteStatus.DELETED)
         }
-        catch( IOException e ) {
-            return new DeletionResult(process, path, DeleteStatus.FAILED, e.message)
+        catch( Exception e ) {
+            return new DeletionResult(process, path, DeleteStatus.FAILED, e.message ?: e.class.simpleName)
         }
+    }
+
+    private boolean markTaskCompleted(TaskRun task) {
+        final TaskId id = task.id
+        return id != null ? completedTaskIds.add(id) : completedTasksWithoutId.add(task)
+    }
+
+    private boolean isTaskCompleted(TaskRun task) {
+        final TaskId id = task.id
+        return id != null ? completedTaskIds.contains(id) : completedTasksWithoutId.contains(task)
+    }
+
+    private Path sessionWorkDir() {
+        return session != null ? normalize(session.workDir, null) : null
     }
 
     private static Update emptyUpdate(TaskProcessor process, String keepReason=null) {

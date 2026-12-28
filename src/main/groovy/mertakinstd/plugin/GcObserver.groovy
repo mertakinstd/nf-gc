@@ -141,7 +141,8 @@ class GcObserver implements TraceObserverV2 {
         if( task == null )
             return
 
-        record('TASK_PENDING', taskTraceDetail(event, task))
+        if( traceFile != null )
+            record('TASK_PENDING', taskTraceDetail(event, task))
         if( artifactRegistry != null )
             artifactRegistry.onTaskPending(task)
     }
@@ -152,7 +153,8 @@ class GcObserver implements TraceObserverV2 {
         if( task == null )
             return
 
-        record('TASK_START', taskTraceDetail(event, task))
+        if( traceFile != null )
+            record('TASK_START', taskTraceDetail(event, task))
 
         if( artifactRegistry != null )
             artifactRegistry.onTaskStart(task)
@@ -169,20 +171,23 @@ class GcObserver implements TraceObserverV2 {
          * by that completion. Semantic tests can therefore reason about public
          * lifecycle ordering without depending on registry implementation.
          */
-        record('TASK_COMPLETE', taskTraceDetail(event, task))
+        if( traceFile != null )
+            record('TASK_COMPLETE', taskTraceDetail(event, task))
 
         if( artifactRegistry == null )
             return
 
         final GcArtifactRegistry.Update update = artifactRegistry.onTaskComplete(task)
-        if( update.keepReason != null )
-            record('ARTIFACT_KEEP', "${task.processor?.name ?: '<unknown>'}\t${update.keepReason}".toString())
+        if( traceFile != null ) {
+            if( update.keepReason != null )
+                record('ARTIFACT_KEEP', "${task.processor?.name ?: '<unknown>'}\t${update.keepReason}".toString())
 
-        for( Path path : update.tracked )
-            record('ARTIFACT_TRACKED', "${task.processor.name}\t${path}".toString())
+            for( Path path : update.tracked )
+                record('ARTIFACT_TRACKED', "${task.processor.name}\t${path}".toString())
 
-        for( Path path : update.held )
-            record('ARTIFACT_HOLD', "${task.processor.name}\t${path}".toString())
+            for( Path path : update.held )
+                record('ARTIFACT_HOLD', "${task.processor.name}\t${path}".toString())
+        }
 
         recordDeletions(update.deletions)
     }
@@ -193,8 +198,10 @@ class GcObserver implements TraceObserverV2 {
         if( task == null )
             return
 
-        record('TASK_CACHED', taskTraceDetail(event, task))
-        record('ARTIFACT_KEEP', "${task.processor?.name ?: '<unknown>'}\t${GcArtifactRegistry.KEEP_CACHED}".toString())
+        if( traceFile != null ) {
+            record('TASK_CACHED', taskTraceDetail(event, task))
+            record('ARTIFACT_KEEP', "${task.processor?.name ?: '<unknown>'}\t${GcArtifactRegistry.KEEP_CACHED}".toString())
+        }
         if( artifactRegistry != null )
             recordDeletions(artifactRegistry.onTaskCached(task))
     }
@@ -203,16 +210,19 @@ class GcObserver implements TraceObserverV2 {
     void onFilePublish(FilePublishEvent event) {
         if( artifactRegistry != null && event != null )
             artifactRegistry.onFilePublish(event.source)
-        record('FILE_PUBLISH', event?.source?.toString())
+        if( traceFile != null )
+            record('FILE_PUBLISH', event?.source?.toString())
         log.debug "nf-gc file published: ${event}"
     }
 
     @Override
     void onWorkflowOutput(WorkflowOutputEvent event) {
-        final String detail = event == null
-            ? null
-            : "${event.name ?: '<unnamed>'}\t${event.value ?: ''}".toString()
-        record('WORKFLOW_OUTPUT', detail)
+        if( traceFile != null ) {
+            final String detail = event == null
+                ? null
+                : "${event.name ?: '<unnamed>'}\t${event.value ?: ''}".toString()
+            record('WORKFLOW_OUTPUT', detail)
+        }
         log.debug "nf-gc workflow output completed: ${event}"
     }
 
@@ -237,7 +247,12 @@ class GcObserver implements TraceObserverV2 {
         if( enabled == null || !Boolean.parseBoolean(enabled.toString()) )
             return
 
-        this.traceFile = session.workDir.parent.resolve('nf-gc-events.tsv')
+        final Path parent = session.workDir?.parent
+        if( parent == null ) {
+            log.warn "nf-gc could not resolve parent directory for workDir ${session.workDir}; test trace disabled"
+            return
+        }
+        this.traceFile = parent.resolve('nf-gc-events.tsv')
     }
 
 
@@ -284,16 +299,18 @@ class GcObserver implements TraceObserverV2 {
 
     private void recordDeletions(Collection<GcArtifactRegistry.DeletionResult> results) {
         for( GcArtifactRegistry.DeletionResult result : results ) {
-            final String detail = "${result.process.name}\t${result.path}".toString()
             switch( result.status ) {
             case GcArtifactRegistry.DeleteStatus.DELETED:
-                record('ARTIFACT_DELETED', detail)
+                if( traceFile != null )
+                    record('ARTIFACT_DELETED', "${result.process.name}\t${result.path}".toString())
                 break
             case GcArtifactRegistry.DeleteStatus.MISSING:
-                record('ARTIFACT_MISSING', detail)
+                if( traceFile != null )
+                    record('ARTIFACT_MISSING', "${result.process.name}\t${result.path}".toString())
                 break
             case GcArtifactRegistry.DeleteStatus.FAILED:
-                record('ARTIFACT_DELETE_FAILED', "${detail}\t${result.error ?: ''}".toString())
+                if( traceFile != null )
+                    record('ARTIFACT_DELETE_FAILED', "${result.process.name}\t${result.path}\t${result.error ?: ''}".toString())
                 log.warn "nf-gc failed to delete artifact ${result.path}: ${result.error ?: 'unknown error'}"
                 break
             }
@@ -316,16 +333,22 @@ class GcObserver implements TraceObserverV2 {
             record('GRAPH_EDGE', edge)
     }
 
-    private void initializeTrace() {
+    private synchronized void initializeTrace() {
         if( traceFile == null )
             return
 
-        Files.writeString(
-            traceFile,
-            '',
-            StandardOpenOption.CREATE,
-            StandardOpenOption.TRUNCATE_EXISTING
-        )
+        try {
+            Files.writeString(
+                traceFile,
+                '',
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING
+            )
+        }
+        catch( Exception e ) {
+            log.warn "nf-gc could not initialize test trace ${traceFile}; disabling test trace: ${e.message}"
+            traceFile = null
+        }
     }
 
     private synchronized void record(String event, String detail = null) {
@@ -336,11 +359,17 @@ class GcObserver implements TraceObserverV2 {
             ? "${event}\n"
             : "${event}\t${detail}\n"
 
-        Files.writeString(
-            traceFile,
-            line,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.APPEND
-        )
+        try {
+            Files.writeString(
+                traceFile,
+                line,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND
+            )
+        }
+        catch( Exception e ) {
+            log.warn "nf-gc could not append to test trace ${traceFile}; disabling test trace: ${e.message}"
+            traceFile = null
+        }
     }
 }

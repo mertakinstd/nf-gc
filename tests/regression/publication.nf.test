@@ -421,5 +421,26 @@ nextflow_pipeline {
         }
     }
 
+    test("retains an async saveAs candidate when publishDir failOnError is false") {
+        when {
+            params {
+                scenario = 'saveas_nonfatal_retained'
+                publish_dir = "$launchDir/nonfatal-saveas"
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            assert !events.any { it.startsWith('ARTIFACT_DELETED\tSAVEAS_NONFATAL_PUBLISH\t') }
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SAVEAS_NONFATAL_PUBLISH'
+            }
+            assert sourceComplete != null
+            def kept = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('kept.txt')
+            assert java.nio.file.Files.exists(kept, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
 
 }

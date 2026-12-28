@@ -732,8 +732,8 @@ class GcArtifactRegistryTest extends Specification {
         def linkMaker = legacyProcess('LINK_MAKER')
         def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
         def registry = new GcArtifactRegistry(portGraph([(prodPort): [linkMaker]]), null, GcMode.ARTIFACT)
-        def prodDir = Files.createDirectories(tempDir.resolve('new8-prod'))
-        def consDir = Files.createDirectories(tempDir.resolve('new8-cons'))
+        def prodDir = Files.createDirectories(tempDir.resolve('symlink-order-prod'))
+        def consDir = Files.createDirectories(tempDir.resolve('symlink-order-cons'))
         def source = Files.writeString(prodDir.resolve('source.txt'), 'backing')
         def alias = Files.createSymbolicLink(consDir.resolve('alias.txt'), source)
         def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): source])
@@ -748,6 +748,41 @@ class GcArtifactRegistryTest extends Specification {
         then:
         afterPortClosed.empty
         Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+
+    def 'ignores duplicate completion and late pending holds for an already-completed task'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def consumer1 = legacyProcess('CONSUMER_1')
+        def consumer2 = legacyProcess('CONSUMER_2')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [consumer1, consumer2]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('late-pending-prod'))
+        def consDir = Files.createDirectories(tempDir.resolve('late-pending-cons'))
+        def artifact = Files.writeString(prodDir.resolve('item.txt'), 'payload')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): artifact])
+        def consTask = legacyTask(consumer1, consDir, inputFiles: ['item.txt': artifact], id: nextflow.processor.TaskId.of(42))
+
+        when:
+        registry.onTaskComplete(prodTask)
+        def firstComplete = registry.onTaskComplete(consTask)
+        def duplicateComplete = registry.onTaskComplete(consTask)
+        registry.onTaskPending(consTask)
+
+        then:
+        firstComplete.deletions.empty
+        duplicateComplete.deletions.empty
+        Files.exists(artifact)
+
+        when:
+        /* If late onTaskPending had created an unreleasable hold, closing prodPort would not delete artifact. */
+        def afterPortClosed = registry.onOutputClosed(prodPort)
+
+        then:
+        afterPortClosed*.path == [artifact]
+        !Files.exists(artifact)
     }
 
     private FileOutParam fileOutParam(Object channel) {

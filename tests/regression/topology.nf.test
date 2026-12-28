@@ -109,4 +109,38 @@ nextflow_pipeline {
         }
     }
 
+    test("keeps a shared input alive across every expansion of an each consumer") {
+        when {
+            params {
+                scenario = 'each_input_fanout'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def consumerCompletions = events.findIndexValues { it.startsWith('TASK_COMPLETE\t') && it.contains('\tEACH_CONSUMER\t') }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tEACH_SOURCE\t') }
+            assert consumerCompletions.size() == 2
+            assert deleted > consumerCompletions.max()
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    test("reclaims an upstream artifact when its only consumer is skipped by when false") {
+        when {
+            params {
+                scenario = 'when_false_consumer'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.tasks().size() == 1
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tWHEN_FALSE_SOURCE\t') }
+            assert deleted >= 0
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
 }

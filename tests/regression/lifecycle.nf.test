@@ -110,11 +110,11 @@ nextflow_pipeline {
         then {
             assert workflow.success
             def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            def failure = events.find { it.startsWith('ARTIFACT_DELETE_FAILED\tDELETE_FAILURE_SOURCE\t') }
-            assert failure != null
+            def failures = events.findAll { it.startsWith('ARTIFACT_DELETE_FAILED\tDELETE_FAILURE_SOURCE\t') }
+            assert failures.size() == 1
             assert !events.any { it.startsWith('ARTIFACT_DELETED\tDELETE_FAILURE_SOURCE\t') }
 
-            def failedPath = path(failure.split('\t')[2])
+            def failedPath = path(failures.first().split('\t')[2])
             assert failedPath.exists()
             failedPath.toFile().setWritable(true, true)
         }

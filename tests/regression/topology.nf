@@ -161,6 +161,59 @@ process REPEAT_CONSUMER {
     """
 }
 
+process EACH_SOURCE {
+    output:
+    path 'shared.txt'
+
+    script:
+    """
+    echo each-shared > shared.txt
+    """
+}
+
+process EACH_CONSUMER {
+    input:
+    each item
+    path shared
+
+    output:
+    path "${item}.done"
+
+    script:
+    """
+    if [[ "${item}" == "b" ]]; then
+        sleep 1.5
+    fi
+    cat "$shared" > ${item}.done
+    """
+}
+
+process WHEN_FALSE_SOURCE {
+    output:
+    path 'skipped.txt'
+
+    script:
+    """
+    echo skipped > skipped.txt
+    """
+}
+
+process WHEN_FALSE_CONSUMER {
+    input:
+    path source
+
+    output:
+    path 'never.done'
+
+    when:
+    false
+
+    script:
+    """
+    cat "$source" > never.done
+    """
+}
+
 workflow {
     if( params.scenario == 'scoped_aliases' ) {
         INNER(Channel.of('inner'))
@@ -191,5 +244,13 @@ workflow {
         REPEAT_RELAY_SOURCE(Channel.of('x'))
         paired = Channel.of('s1', 's2').combine(REPEAT_RELAY_SOURCE.out)
         REPEAT_CONSUMER(REPEAT_RELAY(paired))
+    }
+    else if( params.scenario == 'each_input_fanout' ) {
+        EACH_SOURCE()
+        EACH_CONSUMER(['a', 'b'], EACH_SOURCE.out)
+    }
+    else if( params.scenario == 'when_false_consumer' ) {
+        WHEN_FALSE_SOURCE()
+        WHEN_FALSE_CONSUMER(WHEN_FALSE_SOURCE.out)
     }
 }
