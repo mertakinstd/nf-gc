@@ -19,4 +19,27 @@ nextflow_pipeline {
             assert path("$launchDir/store-cache/cached.txt").text == 'prebuilt-cache\n'
         }
     }
+
+    test("preserves an upstream artifact forwarded through a storeDir-cached relay") {
+        when {
+            params {
+                scenario = 'stored_relay'
+                store_dir = "$launchDir/store-relay-cache"
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            assert events.contains('ARTIFACT_KEEP\tSTORED_RELAY\tCACHED')
+            def lateComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'LATE_RELAY_CONSUMER'
+            }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tUPSTREAM_FOR_CACHED_RELAY\t') }
+            assert lateComplete >= 0
+            assert deleted > lateComplete
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
 }

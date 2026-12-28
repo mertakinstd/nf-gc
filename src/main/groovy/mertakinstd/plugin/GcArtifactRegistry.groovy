@@ -373,7 +373,7 @@ final class GcArtifactRegistry {
         }
 
         if( task.cached ) {
-            final List<DeletionResult> released = completeTaskConsumer(task, stagedInputs.values(), true)
+            final List<DeletionResult> released = completeCachedTask(task, stagedInputs.values())
             return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_CACHED)
         }
 
@@ -403,7 +403,7 @@ final class GcArtifactRegistry {
             for( Path source : plan.exactPassThrough.values() )
                 retainArtifactConservatively(source)
 
-            final List<DeletionResult> released = completeTaskConsumer(task, stagedInputs.values(), true)
+            final List<DeletionResult> released = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true)
             return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_WORKFLOW_OUTPUT)
         }
 
@@ -428,7 +428,68 @@ final class GcArtifactRegistry {
             markConsumerReservationUnsafe(task.processor)
             log.warn "nf-gc could not resolve cached task inputs for ${task.name}; liveness will remain conservative", e
         }
-        return Collections.unmodifiableList(completeTaskConsumer(task, sources, true))
+        return Collections.unmodifiableList(completeCachedTask(task, sources))
+    }
+
+    private List<DeletionResult> completeCachedTask(TaskRun task, Collection<Path> sources) {
+        final TaskProcessor process = task.processor
+        final Set<Path> inputSources = resolvedConsumerSources(task, sources)
+
+        if( !inputSources.isEmpty() ) {
+            if( cachedProcessMayRetainInputs(task, process) ) {
+                for( Path source : inputSources )
+                    retainArtifactConservatively(source)
+            }
+            else if( cachedProcessMayForwardInputs(process) ) {
+                for( Path source : inputSources )
+                    addCoarseLifecycleHold(source, process)
+            }
+        }
+
+        return completeTaskConsumer(task, inputSources, true)
+    }
+
+    private Set<Path> resolvedConsumerSources(TaskRun task, Collection<Path> observedSources) {
+        final Set<Path> resolved = new LinkedHashSet<>()
+        final Set<Path> held = heldArtifactsByTask.get(task)
+        if( held != null )
+            resolved.addAll(held)
+        if( observedSources != null ) {
+            for( Path raw : observedSources ) {
+                final Path path = normalize(raw, null)
+                if( path != null )
+                    resolved.add(path)
+            }
+        }
+        return resolved
+    }
+
+    private boolean cachedProcessMayRetainInputs(TaskRun task, TaskProcessor process) {
+        if( !workflowOutputProvenanceTrusted )
+            return true
+        if( intersects(graph.outputPortsOf(process), workflowOutputPorts) )
+            return true
+        try {
+            final List<PublishDir> directives = task.config != null ? task.config.getPublishDir() : null
+            if( directives != null ) {
+                for( PublishDir directive : directives ) {
+                    if( directive == null || directive.isEnabled() )
+                        return true
+                }
+            }
+        }
+        catch( Throwable ignored ) {
+            return true
+        }
+        return false
+    }
+
+    private boolean cachedProcessMayForwardInputs(TaskProcessor process) {
+        for( GcProcessGraph.OutputPort port : graph.outputPortsOf(process) ) {
+            if( !graph.isTerminal(port) )
+                return true
+        }
+        return false
     }
 
     /**
@@ -459,23 +520,21 @@ final class GcArtifactRegistry {
         for( Path source : plan.ambiguousPassThroughSources )
             retainArtifactConservatively(source)
 
+        final boolean typed = task.processor.config instanceof ProcessConfigV2
+        final Set<Path> inputSources = new LinkedHashSet<>(stagedInputs.values())
+        inputSources.addAll(taskReservationSources(task))
+        inputSources.removeAll(stagedInputs.keySet())
+
         /* Only task-owned outputs can establish a new symlink backing relation.
-         * Staged pass-through symlinks are represented by their exact source Path. */
-        if( retainSymlinkBackingArtifacts(plan.ownedOutputs, workDir) )
+         * Staged pass-through symlinks are represented by their exact source Path.
+         * Checking inputSources as well covers the case where a fast consumer
+         * finishes before the upstream producer's onTaskComplete registers ownership. */
+        if( retainSymlinkBackingArtifacts(plan.ownedOutputs, workDir, inputSources) )
             plan.filesystemFallback = true
 
         if( !workflowOutputProvenanceTrusted ) {
             plan.workflowFallback = true
             return plan
-        }
-
-        /* A typed output can re-emit any input Path, including one that Nextflow
-         * passes unstaged inside a map, record or tuple. */
-        final boolean typed = task.processor.config instanceof ProcessConfigV2
-        final Set<Path> inputSources = new LinkedHashSet<>(stagedInputs.values())
-        if( typed ) {
-            inputSources.addAll(taskReservationSources(task))
-            inputSources.removeAll(stagedInputs.keySet())
         }
 
         try {
@@ -485,8 +544,8 @@ final class GcArtifactRegistry {
             log.warn "nf-gc could not resolve output-port provenance for task ${task.name}; its outputs and pass-through sources fall back conservatively", e
             plan.outputPortsByPath = null
         }
-        if( typed )
-            classifyTypedPassThrough(plan, realizedOutputs, stagedInputs, inputSources)
+        if( typed || !inputSources.isEmpty() )
+            classifyUnstagedPassThrough(task.processor, typed, plan, realizedOutputs, stagedInputs, inputSources)
 
         if( !workflowOutputPorts.isEmpty() ) {
             if( plan.outputPortsByPath == null ) {
@@ -542,15 +601,19 @@ final class GcArtifactRegistry {
      * been re-emitted, so every source is treated as a pass-through of unknown
      * route.
      */
-    private void classifyTypedPassThrough(
+    private void classifyUnstagedPassThrough(
+        TaskProcessor process,
+        boolean typed,
         TaskOutputPlan plan,
         Set<Path> realizedOutputs,
         Map<Path,Path> stagedInputs,
         Set<Path> inputSources
     ) {
         if( plan.outputPortsByPath == null ) {
-            for( Path source : inputSources )
-                plan.exactPassThrough.put(source, source)
+            if( typed || cachedProcessMayForwardInputs(process) || intersects(graph.outputPortsOf(process), workflowOutputPorts) ) {
+                for( Path source : inputSources )
+                    plan.exactPassThrough.put(source, source)
+            }
             return
         }
 
@@ -610,7 +673,7 @@ final class GcArtifactRegistry {
                 deferPublication(declaration, source)
         }
 
-        final List<DeletionResult> releasedInputDeletions = completeTaskConsumer(task, stagedInputs.values(), true)
+        final List<DeletionResult> releasedInputDeletions = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true)
 
         if( !plan.ownedOutputs.isEmpty() && plan.lifecycleCandidates.isEmpty() ) {
             final String reason = plan.filesystemFallback ? KEEP_UNKNOWN : KEEP_PUBLISH_DIR
@@ -919,21 +982,9 @@ final class GcArtifactRegistry {
 
     private List<DeletionResult> completeTaskConsumer(
         TaskRun task,
-        Collection<Path> observedSources,
+        Set<Path> candidates,
         boolean satisfyDemand
     ) {
-        final Set<Path> candidates = new LinkedHashSet<>()
-        final Set<Path> held = heldArtifactsByTask.get(task)
-        if( held != null )
-            candidates.addAll(held)
-        if( observedSources != null ) {
-            for( Path raw : observedSources ) {
-                final Path path = normalize(raw, null)
-                if( path != null )
-                    candidates.add(path)
-            }
-        }
-
         for( Path path : candidates ) {
             final ArtifactState state = stateFor(path)
             if( satisfyDemand )
@@ -941,7 +992,16 @@ final class GcArtifactRegistry {
         }
 
         releaseTaskHolds(task)
-        return deleteReadyArtifacts(candidates)
+        final Set<Path> evaluationCandidates = new LinkedHashSet<>(candidates)
+        for( Path path : candidates ) {
+            Path ancestor = path.parent
+            while( ancestor != null ) {
+                if( artifactStates.containsKey(ancestor) )
+                    evaluationCandidates.add(ancestor)
+                ancestor = ancestor.parent
+            }
+        }
+        return deleteReadyArtifacts(evaluationCandidates)
     }
 
     private boolean lifecycleReady(ArtifactState state) {
@@ -1083,7 +1143,22 @@ final class GcArtifactRegistry {
         for( ArtifactState other : artifactStates.values() ) {
             if( other.path.equals(parent) || !other.path.startsWith(parent) )
                 continue
+            if( other.owner == null && !other.unknownRetained && !other.workflowOutput && other.demands.isEmpty() )
+                continue
             return true
+        }
+        if( hasDescendantPath(taskHoldsByArtifact.keySet(), parent)
+                || hasDescendantPath(processHoldsByArtifact.keySet(), parent)
+                || (!flowComplete && hasDescendantPath(globalHeldArtifacts, parent))
+                || hasDescendantPath(deferredPublicationBackings.values(), parent) )
+            return true
+        return false
+    }
+
+    private static boolean hasDescendantPath(Collection<Path> paths, Path parent) {
+        for( Path other : paths ) {
+            if( other != null && !other.equals(parent) && other.startsWith(parent) )
+                return true
         }
         return false
     }
@@ -1259,12 +1334,18 @@ final class GcArtifactRegistry {
         if( task.processor.config instanceof ProcessConfigV2 )
             return typedOutputPortsByPath(task, (ProcessConfigV2)task.processor.config, workDir, inputSources)
         if( task.processor.config instanceof ProcessConfigV1 && !task.hasTypedInputsOutputs() )
-            return legacyOutputPortsByPath(task, (ProcessConfigV1)task.processor.config, workDir)
+            return legacyOutputPortsByPath(task, (ProcessConfigV1)task.processor.config, workDir, inputSources)
         return null
     }
 
-    private Map<Path, Set<GcProcessGraph.OutputPort>> legacyOutputPortsByPath(TaskRun task, ProcessConfigV1 config, Path workDir) {
+    private Map<Path, Set<GcProcessGraph.OutputPort>> legacyOutputPortsByPath(
+        TaskRun task,
+        ProcessConfigV1 config,
+        Path workDir,
+        Collection<Path> inputSources
+    ) {
         final Map<FileOutParam, GcProcessGraph.OutputPort> portsByParam = new IdentityHashMap<>()
+        final Map<OutParam, GcProcessGraph.OutputPort> valuePortsByParam = new IdentityHashMap<>()
 
         for( OutParam output : config.getOutputs() ) {
             final Object channel = output.getOutChannel()
@@ -1283,7 +1364,12 @@ final class GcArtifactRegistry {
                 for( Object inner : tuple.inner ) {
                     if( inner instanceof FileOutParam )
                         portsByParam.put((FileOutParam)inner, port)
+                    else if( inner instanceof OutParam )
+                        valuePortsByParam.put((OutParam)inner, port)
                 }
+            }
+            else {
+                valuePortsByParam.put(output, port)
             }
         }
 
@@ -1304,7 +1390,32 @@ final class GcArtifactRegistry {
                     portsFor(result, path).add(port)
             }
         }
+
+        if( inputSources != null && !inputSources.isEmpty() && !valuePortsByParam.isEmpty() ) {
+            final Map<OutParam,Object> allOutputs = task.getOutputs()
+            for( Map.Entry<OutParam,Object> entry : (allOutputs ?: Collections.<OutParam,Object>emptyMap()).entrySet() ) {
+                final GcProcessGraph.OutputPort port = valuePortsByParam.get(entry.key)
+                if( port == null )
+                    continue
+
+                final List<Path> values = new ArrayList<>()
+                final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object,Boolean>())
+                appendInputPaths(entry.value, values, seen)
+                for( Path candidate : values ) {
+                    if( matchesAnyInputTree(candidate, inputSources) )
+                        portsFor(result, candidate).add(port)
+                }
+            }
+        }
         return result
+    }
+
+    private static boolean matchesAnyInputTree(Path candidate, Collection<Path> inputSources) {
+        for( Path source : inputSources ) {
+            if( pathTreesOverlap(candidate, source) )
+                return true
+        }
+        return false
     }
 
     /**
@@ -1456,7 +1567,7 @@ final class GcArtifactRegistry {
             for( Path other : values ) {
                 if( other.equals(link) )
                     continue
-                if( pathTreesOverlap(target, other) ) {
+                if( physicalTreesOverlap(target, other, true) ) {
                     result.add(link)
                     result.add(other)
                 }
@@ -1471,7 +1582,7 @@ final class GcArtifactRegistry {
         return left.equals(right) || left.startsWith(right) || right.startsWith(left)
     }
 
-    private boolean retainSymlinkBackingArtifacts(Collection<Path> outputs, Path workDir) {
+    private boolean retainSymlinkBackingArtifacts(Collection<Path> outputs, Path workDir, Collection<Path> inputSources) {
         final Set<Path> targets = symlinkBackedTargets(outputs, workDir)
         if( targets.isEmpty() )
             return false
@@ -1482,6 +1593,14 @@ final class GcArtifactRegistry {
                 continue
             retainArtifactConservatively(source)
             retained = true
+        }
+        if( inputSources != null ) {
+            for( Path source : inputSources ) {
+                if( !overlapsAnyPhysicalTree(source, targets) )
+                    continue
+                retainArtifactConservatively(source)
+                retained = true
+            }
         }
         return retained
     }
@@ -1533,14 +1652,14 @@ final class GcArtifactRegistry {
         return false
     }
 
-    private static boolean physicalTreesOverlap(Path left, Path right) {
+    private static boolean physicalTreesOverlap(Path left, Path right, boolean onError=false) {
         if( pathTreesOverlap(left, right) )
             return true
         try {
             return pathTreesOverlap(left.toRealPath(), right.toRealPath())
         }
         catch( Exception ignored ) {
-            return false
+            return onError
         }
     }
 

@@ -663,6 +663,93 @@ class GcArtifactRegistryTest extends Specification {
         !Files.exists(artifact)
     }
 
+    def 'detects intra-task symlink alias when workDir itself lies behind a symlink'() {
+        given:
+        def producer = process('PRODUCER')
+        def consumer = process('CONSUMER')
+        def registry = new GcArtifactRegistry(graph([[producer, consumer]]), null, GcMode.ARTIFACT)
+        def realRoot = Files.createDirectories(tempDir.resolve('real-work'))
+        def symRoot = Files.createSymbolicLink(tempDir.resolve('sym-work'), realRoot)
+        def taskDir = Files.createDirectories(symRoot.resolve('task1'))
+        def realDir = Files.createDirectories(taskDir.resolve('real'))
+        def item = Files.writeString(realDir.resolve('item.txt'), 'payload')
+        def independent = Files.writeString(taskDir.resolve('independent.txt'), 'free')
+        def linkdir = Files.createSymbolicLink(taskDir.resolve('linkdir'), Path.of('real'))
+        def task = successfulTask(producer, taskDir, [linkdir, item, independent] as Set<Path>)
+
+        when:
+        def update = registry.onTaskComplete(task)
+        def deletions = registry.onDependencyClosed(producer)
+
+        then:
+        update.tracked == [independent]
+        deletions*.path == [independent]
+        Files.exists(item, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        Files.isSymbolicLink(linkdir)
+        !Files.exists(independent, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+
+    def 'blocks parent directory deletion while a descendant child path has an active task hold'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def dirConsumer = legacyProcess('DIR_CONSUMER')
+        def childConsumer = legacyProcess('CHILD_CONSUMER')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def prodDir = Files.createDirectories(tempDir.resolve('child-hold-prod'))
+        def bundle = Files.createDirectories(prodDir.resolve('bundle'))
+        def child = Files.writeString(bundle.resolve('item.txt'), 'child-payload')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): bundle])
+        def dirTask = legacyTask(dirConsumer, Files.createDirectories(tempDir.resolve('child-hold-dir')), inputFiles: ['bundle': bundle])
+        def childTask = legacyTask(childConsumer, Files.createDirectories(tempDir.resolve('child-hold-child')), inputFiles: ['item.txt': child])
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [dirConsumer, childConsumer]]), null, GcMode.ARTIFACT)
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(childTask)
+        registry.onTaskPending(dirTask)
+        registry.onTaskComplete(dirTask)
+        def afterPortClosed = registry.onOutputClosed(prodPort)
+
+        then:
+        afterPortClosed.empty
+        Files.exists(child)
+
+        when:
+        def afterChildComplete = registry.onTaskComplete(childTask)
+
+        then:
+        afterChildComplete.deletions*.path == [bundle]
+        !Files.exists(bundle)
+    }
+
+    def 'retains upstream symlink backing artifact even when consumer finishes before producer onTaskComplete'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def linkMaker = legacyProcess('LINK_MAKER')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [linkMaker]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('new8-prod'))
+        def consDir = Files.createDirectories(tempDir.resolve('new8-cons'))
+        def source = Files.writeString(prodDir.resolve('source.txt'), 'backing')
+        def alias = Files.createSymbolicLink(consDir.resolve('alias.txt'), source)
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): source])
+        def linkTask = successfulTask(linkMaker, consDir, [alias] as Set<Path>, ['source.txt': source])
+
+        when:
+        registry.onTaskPending(linkTask)
+        registry.onTaskComplete(linkTask)
+        registry.onTaskComplete(prodTask)
+        def afterPortClosed = registry.onOutputClosed(prodPort)
+
+        then:
+        afterPortClosed.empty
+        Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+
     private FileOutParam fileOutParam(Object channel) {
         return Mock(FileOutParam) {
             getOutChannel() >> channel

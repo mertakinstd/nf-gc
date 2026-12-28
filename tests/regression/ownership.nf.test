@@ -446,4 +446,46 @@ nextflow_pipeline {
         }
     }
 
+    test("preserves an upstream path forwarded through a legacy val output") {
+        when {
+            params {
+                scenario = 'legacy_val_passthrough'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def readLateComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE'
+            }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tGENERATED_SOURCE\t') }
+            assert readLateComplete >= 0
+            assert deleted > readLateComplete
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    test("reclaims a directory output after a downstream task consumes one of its child paths") {
+        when {
+            params {
+                scenario = 'directory_child_active_hold'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def readLateComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE'
+            }
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tGENERATED_DIRECTORY_SOURCE\t') }
+            assert readLateComplete >= 0
+            assert deleted > readLateComplete
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
 }

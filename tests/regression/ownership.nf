@@ -405,6 +405,32 @@ process STAGED_MULTI_SOURCE {
     """
 }
 
+process VAL_PASSTHROUGH {
+    input:
+    val source
+
+    output:
+    val source
+
+    script:
+    """
+    true
+    """
+}
+
+process FAST_DIR_READER {
+    input:
+    path bundle
+
+    output:
+    path 'fast.done'
+
+    script:
+    """
+    cat "$bundle/item.txt" > fast.done
+    """
+}
+
 workflow {
     if( params.scenario in ['external_default', 'external_stage_copy', 'external_reemit', 'staged_multi_output'] ) {
         external = file(params.external_path)
@@ -510,5 +536,15 @@ workflow {
         OPAQUE_ALIAS_SOURCE()
         alias = OPAQUE_ALIAS_SOURCE.out.map { path -> path.toString() }
         OPAQUE_ALIAS_CONSUMER(alias)
+    }
+    else if( params.scenario == 'legacy_val_passthrough' ) {
+        GENERATED_SOURCE()
+        VAL_PASSTHROUGH(GENERATED_SOURCE.out)
+        READ_LATE(VAL_PASSTHROUGH.out)
+    }
+    else if( params.scenario == 'directory_child_active_hold' ) {
+        GENERATED_DIRECTORY_SOURCE()
+        FAST_DIR_READER(GENERATED_DIRECTORY_SOURCE.out)
+        READ_LATE(GENERATED_DIRECTORY_SOURCE.out.map { dir -> dir.resolve('item.txt') })
     }
 }
