@@ -864,6 +864,76 @@ class GcArtifactRegistryTest extends Specification {
         !Files.exists(sibling)
     }
 
+    def 'retains artifacts and parent directories across unbound completion guards at flow completion and reclaims when bound'() {
+        given:
+        def dirChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def directChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def relayChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def directGuard = new groovyx.gpars.dataflow.DataflowVariable()
+        def relayGuard = new groovyx.gpars.dataflow.DataflowVariable()
+        def dirParam = fileOutParam(dirChan)
+        def directParam = fileOutParam(directChan)
+        def producer = legacyProcess('PRODUCER', dirParam, directParam)
+        def relay = legacyProcess('RELAY', fileOutParam(relayChan))
+        def dirPort = new GcProcessGraph.OutputPort(producer, dirChan)
+        def directPort = new GcProcessGraph.OutputPort(producer, directChan)
+        def relayPort = new GcProcessGraph.OutputPort(relay, relayChan)
+        def guards = [(directPort): ([directGuard] as Set), (relayPort): ([relayGuard] as Set)]
+        def routeKinds = [
+            (dirPort): GcProcessGraph.PortRouteKind.DIRECT,
+            (directPort): GcProcessGraph.PortRouteKind.FALLBACK,
+            (relayPort): GcProcessGraph.PortRouteKind.FALLBACK
+        ]
+        def graph = portGraph([(dirPort): [relay], (directPort): [], (relayPort): []], [] as Set, routeKinds, guards)
+        def session = Mock(Session) { isSuccess() >> true }
+        def registry = new GcArtifactRegistry(graph, session, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('guard-prod'))
+        def relayDir = Files.createDirectories(tempDir.resolve('guard-relay'))
+        def outDir = Files.createDirectories(prodDir.resolve('bundle'))
+        def nested = Files.writeString(outDir.resolve('nested.txt'), 'nested')
+        def directFile = Files.writeString(prodDir.resolve('direct.txt'), 'direct')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(dirParam): outDir, (directParam): directFile])
+        /* Relay stages nested.txt inside outDir and has opaque output mapping so addCoarseLifecycleHold runs. */
+        def relayTask = Mock(TaskRun) {
+            getId() >> null
+            getName() >> 'RELAY (1)'
+            getProcessor() >> relay
+            getCached() >> false
+            isSuccess() >> true
+            isFailed() >> false
+            getWorkDir() >> relayDir
+            getTargetDir() >> relayDir
+            getInputFilesMap() >> ['nested.txt': nested]
+            getOutputFilesNames() >> ['nested.txt']
+            getOutputsByType(FileOutParam) >> { throw new RuntimeException('inexact') }
+            getOutputs() >> Collections.emptyMap()
+            hasTypedInputsOutputs() >> false
+            getConfig() >> Mock(TaskConfig) { getPublishDir() >> Collections.emptyList() }
+        }
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(relayTask)
+        registry.onTaskComplete(relayTask)
+        def whileUnbound = registry.onFlowComplete()
+
+        then:
+        whileUnbound.empty
+        Files.exists(directFile)
+        Files.exists(outDir)
+        Files.exists(nested)
+
+        when:
+        directGuard.bind('done')
+        relayGuard.bind('done')
+        def afterBound = registry.onFlowComplete()
+
+        then:
+        afterBound*.path as Set == ([directFile, outDir] as Set)
+        !Files.exists(directFile)
+        !Files.exists(outDir)
+    }
+
     private FileOutParam fileOutParam(Object channel) {
         return Mock(FileOutParam) {
             getOutChannel() >> channel
@@ -979,7 +1049,8 @@ class GcArtifactRegistryTest extends Specification {
     private static GcProcessGraph portGraph(
         Map<GcProcessGraph.OutputPort, List<TaskProcessor>> portConsumers,
         Set<GcProcessGraph.OutputPort> globalSealPorts=[] as Set,
-        Map<GcProcessGraph.OutputPort, GcProcessGraph.PortRouteKind> routeKindOverrides=Collections.emptyMap()
+        Map<GcProcessGraph.OutputPort, GcProcessGraph.PortRouteKind> routeKindOverrides=Collections.emptyMap(),
+        Map<GcProcessGraph.OutputPort, Set<groovyx.gpars.dataflow.expression.DataflowExpression>> completionGuards=Collections.emptyMap()
     ) {
         def consumers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
         def producers = new IdentityHashMap<TaskProcessor,Set<TaskProcessor>>()
@@ -1022,7 +1093,8 @@ class GcArtifactRegistryTest extends Specification {
             routeKinds,
             runtimeClosure,
             new LinkedHashSet<GcProcessGraph.OutputPort>(globalSealPorts.findAll { consumersByPort.containsKey(it) }),
-            Collections.emptySet()
+            Collections.emptySet(),
+            completionGuards
         )
     }
 

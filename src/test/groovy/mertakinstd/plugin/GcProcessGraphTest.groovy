@@ -264,7 +264,7 @@ class GcProcessGraphTest extends Specification {
         graph.consumersOf(port).empty
     }
 
-    def 'distinguishes synthetic NODE leaves from detached empty-operator leaves in a real DAG'() {
+    def 'guards empty-operator DataflowExpression outputs across leaves and process chains while marking unguardable empty-operator vertices opaque'() {
         given:
         def unusedChannel = new groovyx.gpars.dataflow.DataflowVariable()
         def filteredChannel = new groovyx.gpars.dataflow.DataflowVariable()
@@ -273,11 +273,16 @@ class GcProcessGraphTest extends Specification {
         def mixedFilterOutput = new groovyx.gpars.dataflow.DataflowVariable()
         def chainedChannel = new groovyx.gpars.dataflow.DataflowVariable()
         def chainedFilterOutput = new groovyx.gpars.dataflow.DataflowVariable()
+        def queueChannel = new groovyx.gpars.dataflow.DataflowQueue()
+        def queueOutput = new groovyx.gpars.dataflow.DataflowQueue()
+        def voidChannel = new groovyx.gpars.dataflow.DataflowVariable()
         def outputs = outputsList(
             outParam('unused', unusedChannel),
             outParam('filtered', filteredChannel),
             outParam('mixed', mixedChannel),
-            outParam('chained', chainedChannel)
+            outParam('chained', chainedChannel),
+            outParam('queued', queueChannel),
+            outParam('voidSink', voidChannel)
         )
         def producer = Mock(TaskProcessor) {
             getName() >> 'SOURCE'
@@ -292,6 +297,8 @@ class GcProcessGraphTest extends Specification {
         realDag.addOperatorNode('filter', filteredChannel, filterOutput, [])
         realDag.addOperatorNode('filter', mixedChannel, mixedFilterOutput, [])
         realDag.addOperatorNode('filter', chainedChannel, chainedFilterOutput, [])
+        realDag.addOperatorNode('custom', queueChannel, queueOutput, [])
+        realDag.addOperatorNode('subscribe', voidChannel, [], [])
         realDag.normalize()
 
         when:
@@ -300,23 +307,38 @@ class GcProcessGraphTest extends Specification {
         def filteredPort = graph.outputPort(producer, filteredChannel)
         def mixedPort = graph.outputPort(producer, mixedChannel)
         def chainedPort = graph.outputPort(producer, chainedChannel)
+        def queuePort = graph.outputPort(producer, queueChannel)
+        def voidPort = graph.outputPort(producer, voidChannel)
 
         then:
         graph.isTerminal(unusedPort)
         !graph.isOpaque(unusedPort)
+        graph.completionGuardsOf(unusedPort).empty
 
         !graph.isTerminal(filteredPort)
         graph.routeKind(filteredPort) == GcProcessGraph.PortRouteKind.FALLBACK
         graph.runtimeClosureProcessorsOf(filteredPort).empty
-        graph.isOpaque(filteredPort)
+        !graph.isOpaque(filteredPort)
+        graph.completionGuardsOf(filteredPort).size() == 1
+        graph.completionGuardsOf(filteredPort).iterator().next().is(filterOutput)
 
         !graph.isTerminal(mixedPort)
         graph.consumersOf(mixedPort) == ([consumer] as Set)
-        graph.isOpaque(mixedPort)
+        !graph.isOpaque(mixedPort)
+        graph.completionGuardsOf(mixedPort).size() == 1
+        graph.completionGuardsOf(mixedPort).iterator().next().is(mixedFilterOutput)
 
         !graph.isTerminal(chainedPort)
         graph.consumersOf(chainedPort) == ([chainedConsumer] as Set)
         !graph.isOpaque(chainedPort)
+        graph.completionGuardsOf(chainedPort).size() == 1
+        graph.completionGuardsOf(chainedPort).iterator().next().is(chainedFilterOutput)
+
+        graph.isOpaque(queuePort)
+        graph.completionGuardsOf(queuePort).empty
+
+        graph.isOpaque(voidPort)
+        graph.completionGuardsOf(voidPort).empty
     }
 
     private OutParam outParam(String name, Object channel) {

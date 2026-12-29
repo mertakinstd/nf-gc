@@ -27,6 +27,7 @@ import java.util.function.BiConsumer
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
+import groovyx.gpars.dataflow.expression.DataflowExpression
 import nextflow.Session
 import nextflow.extension.CH
 import nextflow.file.FileHelper
@@ -207,6 +208,7 @@ final class GcArtifactRegistry {
         String route
         final Map<GcProcessGraph.OutputPort, PortDemand> demands = new LinkedHashMap<>()
         final Set<TaskProcessor> completedConsumers = newIdentityProcessSet()
+        final Set<DataflowExpression> completionGuards = newIdentityExpressionSet()
 
         ArtifactState(Path path) {
             this.path = path
@@ -766,6 +768,7 @@ final class GcArtifactRegistry {
                 state.fallbackRequiresGlobalSeal = processMayRequireGlobalSeal(process)
                 if( processHasOpaquePort(process) )
                     state.unknownRetained = true
+                addProcessCompletionGuards(state, process)
             }
             else {
                 addArtifactDemands(state, ports)
@@ -834,6 +837,31 @@ final class GcArtifactRegistry {
             return false
         for( GcProcessGraph.OutputPort port : graph.outputPortsOf(process) ) {
             if( graph.isOpaque(port) )
+                return true
+        }
+        return false
+    }
+
+    private void addProcessCompletionGuards(ArtifactState state, TaskProcessor process) {
+        if( state == null || process == null )
+            return
+        for( GcProcessGraph.OutputPort port : graph.outputPortsOf(process) )
+            state.completionGuards.addAll(graph.completionGuardsOf(port))
+    }
+
+    private void addProcessCompletionGuards(Path source, TaskProcessor process) {
+        if( source == null || process == null )
+            return
+        for( GcProcessGraph.OutputPort port : graph.outputPortsOf(process) ) {
+            final Set<DataflowExpression> guards = graph.completionGuardsOf(port)
+            if( !guards.isEmpty() )
+                stateFor(source).completionGuards.addAll(guards)
+        }
+    }
+
+    private static boolean hasUnboundCompletionGuard(ArtifactState state) {
+        for( DataflowExpression guard : state.completionGuards ) {
+            if( !guard.isBound() )
                 return true
         }
         return false
@@ -946,6 +974,7 @@ final class GcArtifactRegistry {
                 continue
             if( graph.isOpaque(port) )
                 state.unknownRetained = true
+            state.completionGuards.addAll(graph.completionGuardsOf(port))
             final PortDemand existing = state.demands.get(port)
             if( existing != null ) {
                 if( existing.kind == GcProcessGraph.PortRouteKind.DIRECT )
@@ -1124,7 +1153,7 @@ final class GcArtifactRegistry {
         if( isHeld(state.path) )
             return false
         if( flowComplete )
-            return true
+            return !hasUnboundCompletionGuard(state)
         if( state.processFallback ) {
             if( state.fallbackRequiresGlobalSeal || !dependencyClosed.contains(state.owner) )
                 return false
@@ -1254,7 +1283,9 @@ final class GcArtifactRegistry {
         for( ArtifactState other : artifactStates.values() ) {
             if( other.path.equals(parent) || !other.path.startsWith(parent) )
                 continue
-            if( other.owner == null && !other.unknownRetained && !other.workflowOutput && other.demands.isEmpty() )
+            if( other.owner == null && !other.unknownRetained && !other.workflowOutput
+                    && other.demands.isEmpty()
+                    && (flowComplete ? !hasUnboundCompletionGuard(other) : other.completionGuards.isEmpty()) )
                 continue
             return true
         }
@@ -2105,6 +2136,7 @@ final class GcArtifactRegistry {
             retainArtifactConservatively(source)
             return false
         }
+        addProcessCompletionGuards(source, holder)
         if( processMayRequireGlobalSeal(holder) ) {
             if( flowComplete )
                 return false
@@ -2379,6 +2411,10 @@ final class GcArtifactRegistry {
 
     private static Set<TaskProcessor> newIdentityProcessSet() {
         return Collections.newSetFromMap(new IdentityHashMap<TaskProcessor, Boolean>())
+    }
+
+    private static Set<DataflowExpression> newIdentityExpressionSet() {
+        return Collections.newSetFromMap(new IdentityHashMap<DataflowExpression, Boolean>())
     }
 
     private static Set<TaskRun> newIdentityTaskSet() {

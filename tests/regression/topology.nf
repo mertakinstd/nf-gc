@@ -117,6 +117,20 @@ process VALUE_FILTER_CONSUMER {
     """
 }
 
+process FILTERED_EMPTY_PEER_CONSUMER {
+    input:
+    path source
+    val peer
+
+    output:
+    path 'never.done'
+
+    script:
+    """
+    cat "$source" > never.done
+    """
+}
+
 process REPEAT_RELAY_SOURCE {
     input:
     val tag
@@ -214,6 +228,15 @@ process WHEN_FALSE_CONSUMER {
     """
 }
 
+def waitForFlowComplete(eventsFile) {
+    (1..200).find {
+        if( eventsFile.exists() && eventsFile.text.contains('FLOW_COMPLETE') )
+            return true
+        sleep(25)
+        return false
+    }
+}
+
 workflow {
     if( params.scenario == 'scoped_aliases' ) {
         INNER(Channel.of('inner'))
@@ -233,12 +256,27 @@ workflow {
         }.collectFile(name: "${params.sink_out}", newLine: true)
     }
     else if( params.scenario == 'value_filter_leaf' ) {
+        def eventsFile = file("${workflow.launchDir}/nf-gc-events.tsv")
         val_out = VALUE_FILTER_SOURCE().first()
         VALUE_FILTER_CONSUMER(val_out)
         val_out.filter { p ->
-            sleep(800)
+            waitForFlowComplete(eventsFile)
             p.text.trim() == 'filter-payload'
         }
+    }
+    else if( params.scenario == 'unused_first_leaf' ) {
+        VALUE_FILTER_SOURCE()
+            .map { p -> p }
+            .first()
+    }
+    else if( params.scenario == 'chained_value_filter_empty_peer' ) {
+        def eventsFile = file("${workflow.launchDir}/nf-gc-events.tsv")
+        val_out = VALUE_FILTER_SOURCE().first()
+        def filtered = val_out.filter { p ->
+            waitForFlowComplete(eventsFile)
+            p.text.trim() == 'filter-payload'
+        }
+        FILTERED_EMPTY_PEER_CONSUMER(filtered, Channel.empty())
     }
     else if( params.scenario == 'repeated_relay_emission' ) {
         REPEAT_RELAY_SOURCE(Channel.of('x'))

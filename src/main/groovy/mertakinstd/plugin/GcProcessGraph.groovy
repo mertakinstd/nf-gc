@@ -17,6 +17,7 @@ package mertakinstd.plugin
 
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
+import groovyx.gpars.dataflow.expression.DataflowExpression
 import groovyx.gpars.dataflow.operator.DataflowProcessor
 import nextflow.dag.DAG
 import nextflow.extension.CH
@@ -58,6 +59,7 @@ final class GcProcessGraph {
     private static final class RouteInfo {
         final Set<TaskProcessor> consumers = newIdentityProcessSet()
         final Set<DataflowProcessor> closureProcessors = newIdentityProcessorSet()
+        final Set<DataflowExpression> completionGuards = newIdentityExpressionSet()
         boolean closureTrusted = true
         boolean opaqueTerminal = false
     }
@@ -110,6 +112,7 @@ final class GcProcessGraph {
     private final Map<OutputPort, Set<DataflowProcessor>> runtimeClosureProcessors
     private final Set<OutputPort> globalSealPorts
     private final Set<OutputPort> opaquePorts
+    private final Map<OutputPort, Set<DataflowExpression>> completionGuards
 
     @PackageScope
     GcProcessGraph(
@@ -121,7 +124,8 @@ final class GcProcessGraph {
         Map<OutputPort, PortRouteKind> routeKinds,
         Map<OutputPort, Set<DataflowProcessor>> runtimeClosureProcessors,
         Set<OutputPort> globalSealPorts,
-        Set<OutputPort> opaquePorts = Collections.<OutputPort>emptySet()
+        Set<OutputPort> opaquePorts = Collections.<OutputPort>emptySet(),
+        Map<OutputPort, Set<DataflowExpression>> completionGuards = Collections.<OutputPort, Set<DataflowExpression>>emptyMap()
     ) {
         this.consumers = consumers
         this.producers = producers
@@ -132,6 +136,7 @@ final class GcProcessGraph {
         this.runtimeClosureProcessors = runtimeClosureProcessors
         this.globalSealPorts = globalSealPorts
         this.opaquePorts = opaquePorts ?: Collections.<OutputPort>emptySet()
+        this.completionGuards = completionGuards ?: Collections.<OutputPort, Set<DataflowExpression>>emptyMap()
     }
 
     static GcProcessGraph from(DAG dag) {
@@ -139,21 +144,32 @@ final class GcProcessGraph {
             throw new IllegalArgumentException('Nextflow DAG must not be null')
 
         final Map<DAG.Vertex, List<DAG.Edge>> outgoing = new IdentityHashMap<>()
+        final Map<DAG.Vertex, List<DAG.Edge>> incoming = new IdentityHashMap<>()
 
-        for( DAG.Vertex vertex : dag.vertices )
+        for( DAG.Vertex vertex : dag.vertices ) {
             outgoing.put(vertex, new ArrayList<DAG.Edge>())
+            incoming.put(vertex, new ArrayList<DAG.Edge>())
+        }
 
         for( DAG.Edge edge : dag.edges ) {
             final DAG.Vertex from = edge.from
-            if( from == null )
-                continue
-
-            List<DAG.Edge> targets = outgoing.get(from)
-            if( targets == null ) {
-                targets = new ArrayList<DAG.Edge>()
-                outgoing.put(from, targets)
+            if( from != null ) {
+                List<DAG.Edge> targets = outgoing.get(from)
+                if( targets == null ) {
+                    targets = new ArrayList<DAG.Edge>()
+                    outgoing.put(from, targets)
+                }
+                targets.add(edge)
             }
-            targets.add(edge)
+            final DAG.Vertex to = edge.to
+            if( to != null ) {
+                List<DAG.Edge> sources = incoming.get(to)
+                if( sources == null ) {
+                    sources = new ArrayList<DAG.Edge>()
+                    incoming.put(to, sources)
+                }
+                sources.add(edge)
+            }
         }
 
         final boolean producersComplete = !hasUnsourcedQueueInput(dag)
@@ -166,6 +182,7 @@ final class GcProcessGraph {
         final Map<OutputPort, Set<DataflowProcessor>> runtimeClosureProcessors = new LinkedHashMap<>()
         final Set<OutputPort> globalSealPorts = new LinkedHashSet<>()
         final Set<OutputPort> opaquePorts = new LinkedHashSet<>()
+        final Map<OutputPort, Set<DataflowExpression>> completionGuards = new LinkedHashMap<>()
 
         for( DAG.Vertex vertex : dag.vertices ) {
             final TaskProcessor process = vertex.process
@@ -207,11 +224,11 @@ final class GcProcessGraph {
 
             final Set<TaskProcessor> processConsumers = consumers.get(process)
             if( !nullChannelEdges.isEmpty() )
-                processConsumers.addAll(analyzeRoute(nullChannelEdges, outgoing, process).consumers)
+                processConsumers.addAll(analyzeRoute(nullChannelEdges, outgoing, incoming, process).consumers)
 
             for( Map.Entry<Object, List<DAG.Edge>> entry : byChannel.entrySet() ) {
                 final OutputPort port = new OutputPort(process, entry.key)
-                final RouteInfo route = analyzeRoute(entry.value, outgoing, process)
+                final RouteInfo route = analyzeRoute(entry.value, outgoing, incoming, process)
                 final Set<TaskProcessor> portConsumers = route.consumers
                 processConsumers.addAll(portConsumers)
                 final boolean requiresGlobalSeal = !producersComplete
@@ -225,6 +242,8 @@ final class GcProcessGraph {
                     globalSealPorts.add(port)
                 if( route.opaqueTerminal )
                     opaquePorts.add(port)
+                if( !route.completionGuards.isEmpty() )
+                    completionGuards.put(port, route.completionGuards)
                 consumersByPort.put(port, portConsumers)
                 routeKinds.put(port, routeKind)
                 runtimeClosureProcessors.put(
@@ -280,7 +299,8 @@ final class GcProcessGraph {
             routeKinds,
             runtimeClosureProcessors,
             globalSealPorts,
-            opaquePorts
+            opaquePorts,
+            completionGuards
         )
     }
 
@@ -422,14 +442,30 @@ final class GcProcessGraph {
     }
 
     /**
-     * True when the port reaches a leaf vertex whose execution is not backed
-     * by a registered DataflowProcessor (for example a detached whenBound
-     * callback on a value-channel filter). Even Session.joinAllOperators at
-     * FLOW_COMPLETE does not join such callbacks, so artifacts on opaque ports
-     * stay retained conservatively.
+     * True when the port reaches a non-NODE vertex whose execution is not backed
+     * by a registered DataflowProcessor and whose outgoing edges cannot be
+     * guarded by fresh DataflowExpression completion channels. Even
+     * Session.joinAllOperators at FLOW_COMPLETE does not join such callbacks, so
+     * artifacts on opaque ports stay retained conservatively.
      */
     boolean isOpaque(OutputPort port) {
         return port != null && opaquePorts.contains(port)
+    }
+
+    /**
+     * Fresh DataflowExpression outputs of traversed empty-operator vertices
+     * (such as GPars whenBound callbacks for first/filter/count). Core Nextflow
+     * binds each output as its final action after any user closure finishes, so
+     * checking isBound() non-blockingly at FLOW_COMPLETE proves completion
+     * without interpreting operator names; a third-party plugin operator that
+     * binds its output early while continuing to read a Path is outside this
+     * contract.
+     */
+    Set<DataflowExpression> completionGuardsOf(OutputPort port) {
+        if( port == null )
+            return Collections.emptySet()
+        final Set<DataflowExpression> guards = completionGuards.get(port)
+        return guards == null ? Collections.<DataflowExpression>emptySet() : Collections.unmodifiableSet(guards)
     }
 
     /** Return producer output ports backed by the exact channel object. */
@@ -503,6 +539,7 @@ final class GcProcessGraph {
     private static RouteInfo analyzeRoute(
         Collection<DAG.Edge> first,
         Map<DAG.Vertex, List<DAG.Edge>> outgoing,
+        Map<DAG.Vertex, List<DAG.Edge>> incoming,
         TaskProcessor sourceProcess
     ) {
         final RouteInfo result = new RouteInfo()
@@ -540,7 +577,10 @@ final class GcProcessGraph {
                     result.closureTrusted = false
                 if( !isSyntheticNode(target) ) {
                     result.closureTrusted = false
-                    if( leaf || allSyntheticTargets(next) )
+                    final List<DataflowExpression> guards = completionGuardsForVertex(next, incoming.get(target))
+                    if( guards != null )
+                        result.completionGuards.addAll(guards)
+                    else
                         result.opaqueTerminal = true
                 }
             }
@@ -556,12 +596,30 @@ final class GcProcessGraph {
         return result
     }
 
-    private static boolean allSyntheticTargets(List<DAG.Edge> edges) {
-        for( DAG.Edge edge : edges ) {
-            if( edge.to != null && !isSyntheticNode(edge.to) )
-                return false
+    private static List<DataflowExpression> completionGuardsForVertex(
+        List<DAG.Edge> outgoingEdges,
+        List<DAG.Edge> incomingEdges
+    ) {
+        if( outgoingEdges == null || outgoingEdges.isEmpty() )
+            return null
+        final List<DataflowExpression> guards = new ArrayList<DataflowExpression>()
+        for( DAG.Edge outEdge : outgoingEdges ) {
+            final Object channel = outEdge.channel
+            if( !(channel instanceof DataflowExpression) || isIncomingChannel(channel, incomingEdges) )
+                return null
+            guards.add((DataflowExpression)channel)
         }
-        return true
+        return guards.isEmpty() ? null : guards
+    }
+
+    private static boolean isIncomingChannel(Object channel, List<DAG.Edge> incomingEdges) {
+        if( incomingEdges == null )
+            return false
+        for( DAG.Edge inEdge : incomingEdges ) {
+            if( inEdge.channel != null && channel.is(inEdge.channel) )
+                return true
+        }
+        return false
     }
 
     /**
@@ -642,6 +700,10 @@ final class GcProcessGraph {
 
     private static Set<DataflowProcessor> newIdentityProcessorSet() {
         return Collections.newSetFromMap(new IdentityHashMap<DataflowProcessor, Boolean>())
+    }
+
+    private static Set<DataflowExpression> newIdentityExpressionSet() {
+        return Collections.newSetFromMap(new IdentityHashMap<DataflowExpression, Boolean>())
     }
 
     private static Set<DAG.Vertex> newIdentityVertexSet() {

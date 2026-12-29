@@ -91,6 +91,38 @@ nextflow_pipeline {
         }
     }
 
+    test("reclaims an output whose unused first leaf binds before flow completion") {
+        when {
+            params {
+                scenario = 'unused_first_leaf'
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def deleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tVALUE_FILTER_SOURCE\t') }
+            assert deleted >= 0
+            assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    test("retains a value-channel output when a chained filter feeding a zero-task consumer is still unbound at flow completion") {
+        when {
+            params {
+                scenario = 'chained_value_filter_empty_peer'
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def tracked = events.find { it.startsWith('ARTIFACT_TRACKED\tVALUE_FILTER_SOURCE\t') }
+            assert tracked != null
+            def artifact = path(tracked.split('\t', 3)[2])
+            assert !events.any { it.startsWith('ARTIFACT_DELETED\tVALUE_FILTER_SOURCE\t') }
+            assert java.nio.file.Files.exists(artifact, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
     test("keeps a repeatedly relayed backing path alive until every consumer instance completes") {
         when {
             params {
