@@ -20,13 +20,19 @@ plugins {
 }
 ```
 
-No nf-gc-specific configuration is required. Without an explicit setting, nf-gc uses:
+No nf-gc-specific configuration is required. Available options under `nfGc`:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `gc_mode` | `'artifact'` | Liveness clock: `'artifact'` (per-Path last-use) or `'process'` (process boundaries) |
+| `trace` | `true` | Stream per-run GC events and peak-disk metrics to `nf-gc-trace-<runName>.tsv` |
+| `trace_dir` | launch dir | Optional local output directory for the trace TSV |
 
 ```groovy
 nfGc {
     gc_mode = 'artifact'
     trace = true
-    // trace_dir = "${params.outdir}/pipeline_info"  // optional; defaults to the launch directory
+    // trace_dir = "${params.outdir}/pipeline_info"
 }
 ```
 
@@ -65,7 +71,11 @@ When `nfGc.trace = true` (the default), nf-gc also streams one pure TSV file per
 
 Each row records 14 tab-separated columns:
 
-`timestamp`, `event` (`TRACKED`, `KEPT`, `DELETED`, `MISSING`, `FAILED`), `process`, `task_id`, `task_name`, `phase` (`mid_run`, `flow_complete`), `route`, `bytes`, `live_tracked_bytes`, `live_owned_bytes`, `cumulative_owned_bytes`, `lifetime_ms`, `reason`, `path`.
+```text
+timestamp   event (TRACKED|KEPT|DELETED|MISSING|FAILED)   process   task_id   task_name
+phase (mid_run|flow_complete)   route   bytes   live_tracked_bytes   live_owned_bytes
+cumulative_owned_bytes   lifetime_ms   reason   path
+```
 
 From this single file you can reconstruct the full live disk footprint curve, peak reduction against the no-GC counterfactual (`cumulative_owned_bytes`), per-process reclamation totals, and artifact lifetimes. Byte accounting measures owned artifacts produced during the current run without double-counting overlapping or hardlinked outputs; cached `-resume` tasks are not walked.
 

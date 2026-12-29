@@ -6,7 +6,7 @@ All notable changes to `nf-gc` are documented in this file.
 
 ### Added
 
-- Added per-run GC event trace output (`nf-gc-trace-<runName>.tsv`), enabled by default via `nfGc.trace = true` with optional local directory override `nfGc.trace_dir` (defaults to the launch directory). The 14-column TSV streams live and counterfactual peak-disk metrics (`live_tracked_bytes`, `live_owned_bytes`, `cumulative_owned_bytes`, `lifetime_ms`, `phase`, `route`, `reason`, `path`) with lazy `CREATE_NEW` collision-safe opening and fail-open I/O, deduplicating physical bytes across large directories (`>4096` entries), overlapping outputs, and hardlinked siblings.
+- Added per-run GC event trace output (`nf-gc-trace-<runName>.tsv`), enabled by default via `nfGc.trace = true` with optional local directory override `nfGc.trace_dir` (defaults to the launch directory). The 14-column TSV streams live and counterfactual peak-disk metrics (`live_tracked_bytes`, `live_owned_bytes`, `cumulative_owned_bytes`, `lifetime_ms`, `phase`, `route`, `reason`, `path`) with lazy `CREATE_NEW` collision-safe opening and fail-open I/O, deduplicating physical bytes across directory outputs, overlapping outputs, and hardlinked siblings.
 - Added an always-on single-line end-of-run peak-disk summary via Nextflow's console-visible `nextflow.gc` logger (visible in both terminal output and `.nextflow.log`, respecting `-q` and `-ansi-log`, and suppressed on `inspect`/`-preview`/compile failures).
 - Documented `nf-gc`'s forward-only rolling 3-family stable Nextflow support policy in `README.md`.
 
