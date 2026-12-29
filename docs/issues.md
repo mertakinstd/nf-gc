@@ -16,6 +16,7 @@ Include the information needed to reproduce the problem:
 - actual behavior
 - concise reproduction steps
 - relevant log excerpt or error message
+- the `nextflow.gc` completion summary line and relevant redacted rows from `nf-gc-trace-<runName>.tsv`, if generated
 
 When reporting filesystem or garbage-collection behavior, also describe the artifact lifecycle:
 

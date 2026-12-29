@@ -120,7 +120,7 @@ See [tests/testing.md](tests/testing.md) for the behavioral contract and test su
 
 ## Contributing
 
-- [Contribution guide](docs/contributing.md)
+- [Contribution guide](CONTRIBUTING.md)
 - [Reporting issues](docs/issues.md)
 - [Testing](tests/testing.md)
 - [Changelog](CHANGELOG.md)
