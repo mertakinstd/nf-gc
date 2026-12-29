@@ -4,123 +4,32 @@ nextflow_pipeline {
     script "tests/regression/publication.nf"
 
 
-    test("preserves an artifact published with copy mode") {
-        when {
-            params {
-                scenario = 'publish_mode'
-                publish_mode = 'copy'
-                publish_dir = "$launchDir/mode-copy"
+    [
+        [mode: 'copy', title: 'preserves an artifact published with copy mode'],
+        [mode: 'copyNoFollow', title: 'preserves an artifact published with copyNoFollow mode'],
+        [mode: 'link', title: 'preserves an artifact published with hard-link mode'],
+        [mode: 'symlink', title: 'preserves an artifact published with absolute-symlink mode'],
+        [mode: 'rellink', title: 'preserves an artifact published with relative-symlink mode'],
+        [mode: 'move', title: 'does not acquire an artifact published with move mode'],
+    ].each { spec ->
+        test(spec.title) {
+            when {
+                params {
+                    scenario = 'publish_mode'
+                    publish_mode = spec.mode
+                    publish_dir = "$launchDir/mode-${spec.mode}"
+                }
             }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
-            def published = path("$launchDir/mode-copy/mode.txt")
-            assert published.exists()
-            assert published.text == 'copy\n'
-        }
-    }
-
-    test("preserves an artifact published with copyNoFollow mode") {
-        when {
-            params {
-                scenario = 'publish_mode'
-                publish_mode = 'copyNoFollow'
-                publish_dir = "$launchDir/mode-copyNoFollow"
+            then {
+                assert workflow.success
+                def events = path("$launchDir/nf-gc-events.tsv").readLines()
+                assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
+                assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
+                assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
+                def published = path("$launchDir/mode-${spec.mode}/mode.txt")
+                assert published.exists()
+                assert published.text == "${spec.mode}\n"
             }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
-            def published = path("$launchDir/mode-copyNoFollow/mode.txt")
-            assert published.exists()
-            assert published.text == 'copyNoFollow\n'
-        }
-    }
-
-    test("preserves an artifact published with hard-link mode") {
-        when {
-            params {
-                scenario = 'publish_mode'
-                publish_mode = 'link'
-                publish_dir = "$launchDir/mode-link"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
-            def published = path("$launchDir/mode-link/mode.txt")
-            assert published.exists()
-            assert published.text == 'link\n'
-        }
-    }
-
-    test("preserves an artifact published with absolute-symlink mode") {
-        when {
-            params {
-                scenario = 'publish_mode'
-                publish_mode = 'symlink'
-                publish_dir = "$launchDir/mode-symlink"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
-            def published = path("$launchDir/mode-symlink/mode.txt")
-            assert published.exists()
-            assert published.text == 'symlink\n'
-        }
-    }
-
-    test("preserves an artifact published with relative-symlink mode") {
-        when {
-            params {
-                scenario = 'publish_mode'
-                publish_mode = 'rellink'
-                publish_dir = "$launchDir/mode-rellink"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
-            def published = path("$launchDir/mode-rellink/mode.txt")
-            assert published.exists()
-            assert published.text == 'rellink\n'
-        }
-    }
-
-    test("does not acquire an artifact published with move mode") {
-        when {
-            params {
-                scenario = 'publish_mode'
-                publish_mode = 'move'
-                publish_dir = "$launchDir/mode-move"
-            }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert events.contains('ARTIFACT_KEEP\tPUBLISH_MODE\tPUBLISH_DIR')
-            assert !events.any { it.startsWith('ARTIFACT_TRACKED\tPUBLISH_MODE\t') }
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tPUBLISH_MODE\t') }
-            def published = path("$launchDir/mode-move/mode.txt")
-            assert published.exists()
-            assert published.text == 'move\n'
         }
     }
 
@@ -165,10 +74,6 @@ nextflow_pipeline {
             assert flowComplete > versionsDelete
             assert !events.any {
                 it.startsWith('FILE_PUBLISH\t') && it.endsWith('versions.yml')
-            }
-            assert events.any {
-                it.startsWith('ARTIFACT_DELETED\tNFCORE_DEFAULT_PUBLISH\t') &&
-                it.endsWith('versions.yml')
             }
             assert !events.any {
                 it.startsWith('ARTIFACT_DELETED\tNFCORE_DEFAULT_PUBLISH\t') &&

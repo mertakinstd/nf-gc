@@ -32,10 +32,8 @@ class Deletion:
 @dataclass
 class RunEvidence:
     name: str
-    mode: str
     deletions: list[Deletion]
     early_deletions: list[Deletion]
-    trace_tasks: int
 
     @property
     def deletion_multiset(self) -> Counter[tuple[str, str]]:
@@ -132,10 +130,8 @@ def parse_events(case_dir: Path, expected_mode: str) -> RunEvidence:
 
     return RunEvidence(
         name=case_dir.name,
-        mode=mode,
         deletions=deletions,
         early_deletions=early,
-        trace_tasks=len(rows),
     )
 
 

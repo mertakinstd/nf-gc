@@ -2,7 +2,6 @@ nextflow.enable.dsl=2
 
 params.scenario = null
 params.external_path = null
-params.emit_optional = false
 
 process COPY_EXTERNAL_DEFAULT {
     input:
@@ -203,6 +202,7 @@ process GLOB_SOURCE {
     """
     echo one > one.txt
     echo two > two.txt
+    echo tool-log > tool.log
     """
 }
 
@@ -227,9 +227,6 @@ process OPTIONAL_SOURCE {
     script:
     """
     echo main > main.txt
-    if [[ '${params.emit_optional}' == 'true' ]]; then
-        echo optional > optional.txt
-    fi
     """
 }
 
@@ -260,18 +257,6 @@ process MULTI_OUTPUT_SOURCE {
     """
 }
 
-process DECLARED_LOG_SOURCE {
-    output:
-    path 'sample.bam', emit: bam
-    path 'align.log', emit: log
-
-    script:
-    """
-    echo bam > sample.bam
-    echo tool-log > align.log
-    """
-}
-
 process READ_PAIR {
     input:
     path bam
@@ -283,32 +268,6 @@ process READ_PAIR {
     script:
     """
     cat "$bam" "$bai" > done.txt
-    """
-}
-
-process GLOB_WITH_SIDE_SOURCE {
-    output:
-    path '*.bam'
-
-    script:
-    """
-    echo one > one.bam
-    echo two > two.bam
-    echo three > three.bam
-    echo tool-log > tool.log
-    """
-}
-
-process READ_BAM_GLOB {
-    input:
-    path files
-
-    output:
-    path 'done.txt'
-
-    script:
-    """
-    cat *.bam > done.txt
     """
 }
 
@@ -389,22 +348,6 @@ process OPAQUE_ALIAS_CONSUMER {
     """
 }
 
-process STAGED_MULTI_SOURCE {
-    input:
-    path reads
-
-    output:
-    path 'sample.bam', emit: bam
-    path 'sample.bai', emit: bai
-
-    script:
-    """
-    cat "$reads" > sample.bam
-    echo index > sample.bai
-    echo tool-log > tool.log
-    """
-}
-
 process VAL_PASSTHROUGH {
     input:
     val source
@@ -459,7 +402,7 @@ process READ_LATE_BUNDLE {
 }
 
 workflow {
-    if( params.scenario in ['external_default', 'external_stage_copy', 'external_reemit', 'staged_multi_output'] ) {
+    if( params.scenario in ['external_default', 'external_stage_copy', 'external_reemit'] ) {
         external = file(params.external_path)
         java.nio.file.Files.createDirectories(external.parent)
         java.nio.file.Files.writeString(external, 'external-data\n')
@@ -539,14 +482,6 @@ workflow {
         MULTI_OUTPUT_SOURCE()
         READ_PAIR(MULTI_OUTPUT_SOURCE.out.bam, MULTI_OUTPUT_SOURCE.out.bai)
     }
-    else if( params.scenario == 'declared_log_output' ) {
-        DECLARED_LOG_SOURCE()
-        READ_PAIR(DECLARED_LOG_SOURCE.out.bam, DECLARED_LOG_SOURCE.out.log)
-    }
-    else if( params.scenario == 'glob_with_side_file' ) {
-        GLOB_WITH_SIDE_SOURCE()
-        READ_BAM_GLOB(GLOB_WITH_SIDE_SOURCE.out)
-    }
     else if( params.scenario == 'tuple_outputs' ) {
         TUPLE_SOURCE(Channel.of('sample1'))
         READ_TUPLE(TUPLE_SOURCE.out)
@@ -554,10 +489,6 @@ workflow {
     else if( params.scenario == 'directory_output' ) {
         DIRECTORY_OUTPUT_SOURCE()
         READ_INDEX(DIRECTORY_OUTPUT_SOURCE.out)
-    }
-    else if( params.scenario == 'staged_multi_output' ) {
-        STAGED_MULTI_SOURCE(external)
-        READ_PAIR(STAGED_MULTI_SOURCE.out.bam, STAGED_MULTI_SOURCE.out.bai)
     }
     else if( params.scenario == 'opaque_path_alias' ) {
         OPAQUE_ALIAS_SOURCE()

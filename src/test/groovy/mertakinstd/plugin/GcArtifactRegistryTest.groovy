@@ -31,8 +31,8 @@ class GcArtifactRegistryTest extends Specification {
         def producer = process('PRODUCER')
         def consumer = process('CONSUMER')
         def graph = graph([[producer, consumer]])
-        def registry = new GcArtifactRegistry(graph)
-        def workDir = Files.createDirectories(tempDir.resolve('producer'))
+        def registry = new GcArtifactRegistry(graph, null, mode)
+        def workDir = Files.createDirectories(tempDir.resolve("producer-${mode.configValue}"))
         def artifact = Files.writeString(workDir.resolve('result.txt'), 'result')
         def task = successfulTask(producer, workDir, [artifact] as Set<Path>)
 
@@ -45,6 +45,9 @@ class GcArtifactRegistryTest extends Specification {
         update.deletions.empty
         deletions*.status == [GcArtifactRegistry.DeleteStatus.DELETED]
         !Files.exists(artifact)
+
+        where:
+        mode << [GcMode.PROCESS, GcMode.ARTIFACT]
     }
 
     def 'deletes an artifact when dependency closure arrives before task completion'() {
@@ -366,7 +369,6 @@ class GcArtifactRegistryTest extends Specification {
         def consumer = process('CONSUMER')
         def graph = graph([[producer, consumer]])
         def session = Mock(Session) {
-            getOutputs() >> Collections.emptyMap()
             isSuccess() >> true
         }
         def registry = new GcArtifactRegistry(graph, session, GcMode.PROCESS)
@@ -386,15 +388,14 @@ class GcArtifactRegistryTest extends Specification {
     }
 
 
-    def 'process mode waits for successful flow completion when demand requires the global seal'() {
+    def 'waits for successful flow completion when demand requires the global seal'() {
         given:
         def producer = process('PRODUCER')
         def session = Mock(Session) {
-            getOutputs() >> Collections.emptyMap()
             isSuccess() >> true
         }
-        def registry = new GcArtifactRegistry(globalSealGraph(producer), session, GcMode.PROCESS)
-        def workDir = Files.createDirectories(tempDir.resolve('process-global-seal'))
+        def registry = new GcArtifactRegistry(globalSealGraph(producer), session, mode)
+        def workDir = Files.createDirectories(tempDir.resolve("${mode.configValue}-global-seal"))
         def artifact = Files.writeString(workDir.resolve('result.txt'), 'result')
         def task = successfulTask(producer, workDir, [artifact] as Set<Path>)
 
@@ -414,60 +415,11 @@ class GcArtifactRegistryTest extends Specification {
         flowDeletions*.path == [artifact]
         flowDeletions*.status == [GcArtifactRegistry.DeleteStatus.DELETED]
         !Files.exists(artifact)
+
+        where:
+        mode << [GcMode.PROCESS, GcMode.ARTIFACT]
     }
 
-
-    def 'artifact process fallback also respects the global flow seal'() {
-        given:
-        def producer = process('PRODUCER')
-        def session = Mock(Session) {
-            getOutputs() >> Collections.emptyMap()
-            isSuccess() >> true
-        }
-        def registry = new GcArtifactRegistry(globalSealGraph(producer), session, GcMode.ARTIFACT)
-        def workDir = Files.createDirectories(tempDir.resolve('artifact-global-seal'))
-        def artifact = Files.writeString(workDir.resolve('result.txt'), 'result')
-        def task = successfulTask(producer, workDir, [artifact] as Set<Path>)
-
-        when:
-        def update = registry.onTaskComplete(task)
-        def processClosed = registry.onDependencyClosed(producer)
-
-        then:
-        update.tracked == [artifact]
-        processClosed.empty
-        Files.exists(artifact)
-
-        when:
-        def flowDeletions = registry.onFlowComplete()
-
-        then:
-        flowDeletions*.path == [artifact]
-        flowDeletions*.status == [GcArtifactRegistry.DeleteStatus.DELETED]
-        !Files.exists(artifact)
-    }
-
-
-    def 'artifact mode falls back to process closure when exact output-port provenance is unavailable'() {
-        given:
-        def producer = process('PRODUCER')
-        def consumer = process('CONSUMER')
-        def graph = graph([[producer, consumer]])
-        def registry = new GcArtifactRegistry(graph, null, GcMode.ARTIFACT)
-        def workDir = Files.createDirectories(tempDir.resolve('typed-artifact'))
-        def artifact = Files.writeString(workDir.resolve('result.txt'), 'result')
-        def task = successfulTask(producer, workDir, [artifact] as Set<Path>)
-
-        when:
-        def update = registry.onTaskComplete(task)
-        def deletions = registry.onDependencyClosed(producer)
-
-        then:
-        update.tracked == [artifact]
-        update.deletions.empty
-        deletions*.status == [GcArtifactRegistry.DeleteStatus.DELETED]
-        !Files.exists(artifact)
-    }
 
     def 'artifact output-port resolver failure falls back to process liveness when retention does not depend on it'() {
         given:
@@ -508,7 +460,6 @@ class GcArtifactRegistryTest extends Specification {
         def consumer = process('CONSUMER')
         def graph = graph([[producer, consumer]])
         def session = Mock(Session) {
-            getOutputs() >> [result: new Object()]
             isSuccess() >> true
         }
         def registry = new GcArtifactRegistry(graph, session, GcMode.ARTIFACT)
@@ -537,7 +488,6 @@ class GcArtifactRegistryTest extends Specification {
         def relay = process('RELAY')
         def graph = graph([[producer, relay]])
         def session = Mock(Session) {
-            getOutputs() >> Collections.emptyMap()
             isSuccess() >> true
         }
         def registry = new GcArtifactRegistry(graph, session, GcMode.ARTIFACT)
@@ -669,7 +619,6 @@ class GcArtifactRegistryTest extends Specification {
         def port = new GcProcessGraph.OutputPort(producer, new Object())
         def graph = portGraph([(port): [consumer]], [] as Set, [(port): GcProcessGraph.PortRouteKind.FALLBACK])
         def session = Mock(Session) {
-            getOutputs() >> Collections.emptyMap()
             isSuccess() >> true
         }
         def registry = new GcArtifactRegistry(graph, session, GcMode.ARTIFACT)
