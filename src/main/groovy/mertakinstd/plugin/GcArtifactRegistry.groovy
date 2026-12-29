@@ -15,8 +15,6 @@
  */
 package mertakinstd.plugin
 
-import java.io.File
-import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -24,16 +22,6 @@ import java.nio.file.Path
 import java.nio.file.PathMatcher
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
-import java.util.ArrayList
-import java.util.Collection
-import java.util.Collections
-import java.util.Comparator
-import java.util.IdentityHashMap
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
-import java.util.List
-import java.util.Map
-import java.util.Set
 import java.util.function.BiConsumer
 
 import groovy.transform.CompileStatic
@@ -86,20 +74,17 @@ final class GcArtifactRegistry {
 
     @CompileStatic
     static final class Update {
-        final TaskProcessor process
         final List<Path> tracked
         final List<Path> held
         final List<DeletionResult> deletions
         final String keepReason
 
         Update(
-            TaskProcessor process,
             Collection<Path> tracked,
             Collection<Path> held,
             Collection<DeletionResult> deletions,
             String keepReason=null
         ) {
-            this.process = process
             this.tracked = Collections.unmodifiableList(new ArrayList<Path>(tracked))
             this.held = Collections.unmodifiableList(new ArrayList<Path>(held))
             this.deletions = Collections.unmodifiableList(new ArrayList<DeletionResult>(deletions))
@@ -145,22 +130,16 @@ final class GcArtifactRegistry {
         }
     }
 
-    private static enum DemandKind {
-        TERMINAL,
-        DIRECT,
-        FALLBACK
-    }
-
     @CompileStatic
     private static final class PortDemand {
         final GcProcessGraph.OutputPort port
-        final DemandKind kind
+        final GcProcessGraph.PortRouteKind kind
         final Set<TaskProcessor> expectedConsumers
         boolean ambiguous
 
         PortDemand(
             GcProcessGraph.OutputPort port,
-            DemandKind kind,
+            GcProcessGraph.PortRouteKind kind,
             Collection<TaskProcessor> expectedConsumers
         ) {
             this.port = port
@@ -203,8 +182,9 @@ final class GcArtifactRegistry {
         final Map<Path,Path> exactPassThrough = new LinkedHashMap<>()
         final Set<Path> ambiguousPassThroughSources = new LinkedHashSet<>()
         final Set<Path> workflowRetainedDeclarations = new LinkedHashSet<>()
-        final List<Path> lifecycleCandidates = new ArrayList<>()
+        final Map<Path, String> keptOwnedOutputs = new LinkedHashMap<>()
         final List<Path> reclaimableOwnedOutputs = new ArrayList<>()
+        boolean hasLifecycleCandidates
         PublicationProtection publication = new PublicationProtection()
         boolean workflowFallback
         boolean targetDirUnsafe
@@ -241,7 +221,6 @@ final class GcArtifactRegistry {
     private final GcTelemetry telemetry
 
     /* Shared concrete-artifact ownership and hold state. */
-    private final Map<Path, TaskProcessor> ownerByArtifact = new LinkedHashMap<>()
     private final Set<Path> globalHeldArtifacts = new LinkedHashSet<>()
 
     private final Set<Path> publishedSources = new LinkedHashSet<>()
@@ -317,7 +296,7 @@ final class GcArtifactRegistry {
 
         final Path backing = deferredPublicationBackings.remove(path)
         if( backing != null ) {
-            retainPublishedArtifact(backing)
+            retainArtifactConservatively(backing)
             return
         }
         publishedSources.add(path)
@@ -355,18 +334,8 @@ final class GcArtifactRegistry {
     /**
      * Reserve concrete input Paths as soon as Nextflow has resolved a pending
      * task. Detection is mode-independent; only the later liveness clock differs.
-     * onTaskStart calls the same helper as a defensive fallback for runtimes or
-     * tests that do not expose the pending callback.
      */
     synchronized void onTaskPending(TaskRun task) {
-        reserveTaskInputs(task)
-    }
-
-    synchronized void onTaskStart(TaskRun task) {
-        reserveTaskInputs(task)
-    }
-
-    private void reserveTaskInputs(TaskRun task) {
         if( task == null || task.processor == null || !graph.contains(task.processor) )
             return
         if( isTaskCompleted(task) || !pendingTasks.add(task) )
@@ -388,17 +357,17 @@ final class GcArtifactRegistry {
 
     synchronized Update onTaskComplete(TaskRun task) {
         if( task == null || task.processor == null || !graph.contains(task.processor) )
-            return emptyUpdate(task?.processor, KEEP_UNKNOWN)
+            return emptyUpdate(KEEP_UNKNOWN)
 
         final TaskProcessor process = task.processor
         if( !markTaskCompleted(task) )
-            return emptyUpdate(process)
+            return emptyUpdate()
         pendingTasks.remove(task)
 
         final Path workDir = normalize(task.workDir, null)
         if( workDir == null ) {
             final List<Path> held = promoteAllTaskHolds(task, process)
-            return update(process, Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
+            return new Update(Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
         }
 
         final Map<Path,Path> stagedInputs
@@ -408,12 +377,12 @@ final class GcArtifactRegistry {
         catch( Throwable e ) {
             final List<Path> held = promoteAllTaskHolds(task, process)
             log.warn "nf-gc could not resolve staged inputs for task ${task.name}; keeping outputs", e
-            return update(process, Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
+            return new Update(Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
         }
 
         if( task.cached ) {
             final List<DeletionResult> released = finishDeletions(completeCachedTask(task, stagedInputs.values()))
-            return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_CACHED)
+            return new Update(Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_CACHED)
         }
 
         if( !task.isSuccess() || task.isFailed() ) {
@@ -421,7 +390,7 @@ final class GcArtifactRegistry {
              * stopped. Promote concrete reservations to the coarse process fallback
              * rather than inventing retry lifecycle state here. */
             final List<Path> held = promoteAllTaskHolds(task, process)
-            return update(process, Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
+            return new Update(Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
         }
 
         final TaskOutputPlan plan
@@ -431,7 +400,7 @@ final class GcArtifactRegistry {
         catch( Throwable e ) {
             final List<Path> held = promoteAllTaskHolds(task, process)
             log.warn "nf-gc could not classify output artifacts for task ${task.name}; keeping outputs", e
-            return update(process, Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
+            return new Update(Collections.<Path>emptyList(), held, Collections.<DeletionResult>emptyList(), KEEP_UNKNOWN)
         }
 
         if( plan.workflowFallback ) {
@@ -443,8 +412,8 @@ final class GcArtifactRegistry {
                 retainArtifactConservatively(source)
 
             recordKeptOutputs(task, plan.ownedOutputs, KEEP_WORKFLOW_OUTPUT, plan.directoryScans)
-            final List<DeletionResult> released = finishDeletions(completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true))
-            return update(process, Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_WORKFLOW_OUTPUT)
+            final List<DeletionResult> released = finishDeletions(completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values())))
+            return new Update(Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_WORKFLOW_OUTPUT)
         }
 
         return applyTaskPlan(task, stagedInputs, plan)
@@ -486,7 +455,7 @@ final class GcArtifactRegistry {
             }
         }
 
-        return completeTaskConsumer(task, inputSources, true)
+        return completeTaskConsumer(task, inputSources)
     }
 
     private Set<Path> resolvedConsumerSources(TaskRun task, Collection<Path> observedSources) {
@@ -618,10 +587,7 @@ final class GcArtifactRegistry {
         final Path targetDir = normalize(task.targetDir, null)
         plan.targetDirUnsafe = targetDir == null || !targetDir.equals(workDir)
 
-        if( plan.targetDirUnsafe ) {
-            plan.publication = new PublicationProtection()
-        }
-        else {
+        if( !plan.targetDirUnsafe ) {
             /* publishDir sees only realized work-directory outputs; a typed
              * pass-through emitted as its upstream Path is never published. */
             final Set<Path> publicationCandidates = new LinkedHashSet<>(plan.ownedOutputs)
@@ -632,13 +598,21 @@ final class GcArtifactRegistry {
             plan.publication = publicationProtection(task, publicationCandidates)
         }
 
-        /* This is the single owned-Path eligibility set consumed by both modes.
-         * Liveness may differ after this point; permanent retention must not. */
+        /* This is the single owned-Path eligibility partition consumed by both
+         * modes. Liveness may differ after this point; permanent retention must not. */
         for( Path artifact : plan.ownedOutputs ) {
-            if( plan.publication.retained.contains(artifact) || plan.nonIndependentOutputs.contains(artifact) )
+            if( plan.publication.retained.contains(artifact) ) {
+                plan.keptOwnedOutputs.put(artifact, KEEP_PUBLISH_DIR)
                 continue
-            plan.lifecycleCandidates.add(artifact)
-            if( !plan.workflowRetainedDeclarations.contains(artifact) )
+            }
+            if( plan.nonIndependentOutputs.contains(artifact) ) {
+                plan.keptOwnedOutputs.put(artifact, KEEP_UNKNOWN)
+                continue
+            }
+            plan.hasLifecycleCandidates = true
+            if( plan.workflowRetainedDeclarations.contains(artifact) )
+                plan.keptOwnedOutputs.put(artifact, KEEP_WORKFLOW_OUTPUT)
+            else
                 plan.reclaimableOwnedOutputs.add(artifact)
         }
         return plan
@@ -727,12 +701,11 @@ final class GcArtifactRegistry {
                 deferPublication(declaration, source)
         }
 
-        final List<DeletionResult> releasedInputDeletions = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()), true)
+        final List<DeletionResult> releasedInputDeletions = completeTaskConsumer(task, resolvedConsumerSources(task, stagedInputs.values()))
 
         if( plan.targetDirUnsafe ) {
             recordKeptOutputs(task, plan.ownedOutputs, KEEP_TARGET_DIR, plan.directoryScans)
-            return update(
-                process,
+            return new Update(
                 Collections.<Path>emptyList(),
                 newlyHeld,
                 finishDeletions(releasedInputDeletions),
@@ -744,36 +717,23 @@ final class GcArtifactRegistry {
         final String taskName = taskNameOf(task)
         final long nowMs = System.currentTimeMillis()
         final Set<Object> seenFileKeys = new HashSet<Object>()
-        if( !plan.ownedOutputs.isEmpty() ) {
-            final Set<Path> reclaimableSet = new LinkedHashSet<>(plan.reclaimableOwnedOutputs)
-            for( Path artifact : plan.ownedOutputs ) {
-                if( reclaimableSet.contains(artifact) )
-                    continue
-                final String itemReason
-                if( plan.publication.retained.contains(artifact) )
-                    itemReason = KEEP_PUBLISH_DIR
-                else if( plan.workflowRetainedDeclarations.contains(artifact) )
-                    itemReason = KEEP_WORKFLOW_OUTPUT
-                else
-                    itemReason = KEEP_UNKNOWN
-                telemetry.onArtifactKept(
-                    process.name,
-                    artifact,
-                    measureArtifactBytes(artifact, plan.directoryScans, plan.ownedOutputs, seenFileKeys),
-                    itemReason,
-                    nowMs,
-                    taskId,
-                    taskName
-                )
-            }
+        for( Map.Entry<Path, String> kept : plan.keptOwnedOutputs.entrySet() ) {
+            telemetry.onArtifactKept(
+                process.name,
+                kept.key,
+                measureArtifactBytes(kept.key, plan.directoryScans, plan.ownedOutputs, seenFileKeys),
+                kept.value,
+                nowMs,
+                taskId,
+                taskName
+            )
         }
 
-        if( !plan.ownedOutputs.isEmpty() && plan.lifecycleCandidates.isEmpty() ) {
+        if( !plan.ownedOutputs.isEmpty() && !plan.hasLifecycleCandidates ) {
             final String reason = plan.filesystemFallback ? KEEP_UNKNOWN : KEEP_PUBLISH_DIR
             if( releasedInputDeletions.isEmpty() )
                 telemetry.flush()
-            return update(
-                process,
+            return new Update(
                 Collections.<Path>emptyList(),
                 newlyHeld,
                 finishDeletions(releasedInputDeletions),
@@ -796,7 +756,6 @@ final class GcArtifactRegistry {
             final boolean isNew = (state.owner == null)
             if( isNew ) {
                 state.owner = process
-                ownerByArtifact.put(artifact, process)
                 newlyTracked.add(artifact)
             }
             state.producerComplete = true
@@ -840,14 +799,14 @@ final class GcArtifactRegistry {
             telemetry.flush()
 
         final String keepReason
-        if( hasWorkflowRetained && !plan.lifecycleCandidates.isEmpty() && deletions.isEmpty() )
+        if( hasWorkflowRetained && plan.hasLifecycleCandidates && deletions.isEmpty() )
             keepReason = KEEP_WORKFLOW_OUTPUT
         else if( unknownPassThrough || plan.filesystemFallback )
             keepReason = KEEP_UNKNOWN
         else
             keepReason = null
 
-        return update(process, newlyTracked, newlyHeld, finishDeletions(deletions), keepReason)
+        return new Update(newlyTracked, newlyHeld, finishDeletions(deletions), keepReason)
     }
 
     /**
@@ -892,9 +851,9 @@ final class GcArtifactRegistry {
             if( paths != null )
                 candidates.addAll(paths)
         }
-        for( Map.Entry<Path,TaskProcessor> entry : ownerByArtifact.entrySet() ) {
-            if( entry.value != null && entry.value.is(process) )
-                candidates.add(entry.key)
+        for( ArtifactState state : artifactStates.values() ) {
+            if( state.owner != null && state.owner.is(process) )
+                candidates.add(state.path)
         }
         final List<DeletionResult> deletions = new ArrayList<>(deleteReadyArtifacts(candidates))
 
@@ -989,12 +948,12 @@ final class GcArtifactRegistry {
                 state.unknownRetained = true
             final PortDemand existing = state.demands.get(port)
             if( existing != null ) {
-                if( existing.kind == DemandKind.DIRECT )
+                if( existing.kind == GcProcessGraph.PortRouteKind.DIRECT )
                     existing.ambiguous = true
                 continue
             }
 
-            final DemandKind kind = demandKind(port)
+            final GcProcessGraph.PortRouteKind kind = demandKind(port)
             final PortDemand demand = new PortDemand(port, kind, graph.consumersOf(port))
             state.demands.put(port, demand)
             traceArtifactRoute(state.path, demand)
@@ -1054,14 +1013,14 @@ final class GcArtifactRegistry {
     private static void markAmbiguousExactRoutes(ArtifactState state) {
         final Map<TaskProcessor,Integer> memberships = new IdentityHashMap<>()
         for( PortDemand demand : state.demands.values() ) {
-            if( demand.kind == DemandKind.TERMINAL )
+            if( demand.kind == GcProcessGraph.PortRouteKind.TERMINAL )
                 continue
             for( TaskProcessor consumer : demand.expectedConsumers )
                 memberships.put(consumer, (memberships.get(consumer) ?: 0) + 1)
         }
 
         for( PortDemand demand : state.demands.values() ) {
-            if( demand.kind != DemandKind.DIRECT )
+            if( demand.kind != GcProcessGraph.PortRouteKind.DIRECT )
                 continue
             for( TaskProcessor consumer : demand.expectedConsumers ) {
                 if( (memberships.get(consumer) ?: 0) > 1 ) {
@@ -1119,42 +1078,28 @@ final class GcArtifactRegistry {
         return true
     }
 
-    private DemandKind demandKind(GcProcessGraph.OutputPort port) {
+    private GcProcessGraph.PortRouteKind demandKind(GcProcessGraph.OutputPort port) {
         if( graph.isTerminal(port) )
-            return DemandKind.TERMINAL
+            return GcProcessGraph.PortRouteKind.TERMINAL
 
         /* A value can legally be reused by future task instances. */
-        if( CH.isValue(port.channel) )
-            return DemandKind.FALLBACK
+        if( CH.isValue(port.channel) || !exactConsumersSafe(graph.consumersOf(port)) )
+            return GcProcessGraph.PortRouteKind.FALLBACK
 
-        if( !exactConsumersSafe(graph.consumersOf(port)) )
-            return DemandKind.FALLBACK
-
-        switch( graph.routeKind(port) ) {
-        case GcProcessGraph.PortRouteKind.DIRECT:
-            return DemandKind.DIRECT
-        case GcProcessGraph.PortRouteKind.TERMINAL:
-            return DemandKind.TERMINAL
-        default:
-            return DemandKind.FALLBACK
-        }
+        return graph.routeKind(port) == GcProcessGraph.PortRouteKind.DIRECT
+            ? GcProcessGraph.PortRouteKind.DIRECT
+            : GcProcessGraph.PortRouteKind.FALLBACK
     }
 
-    private List<DeletionResult> completeTaskConsumer(
-        TaskRun task,
-        Set<Path> candidates,
-        boolean satisfyDemand
-    ) {
+    private List<DeletionResult> completeTaskConsumer(TaskRun task, Set<Path> candidates) {
         final Path sessionWorkDir = sessionWorkDir()
         for( Path path : candidates ) {
-            if( satisfyDemand ) {
-                final ArtifactState existing = artifactStates.get(path)
-                if( existing != null ) {
-                    existing.completedConsumers.add(task.processor)
-                }
-                else if( sessionWorkDir == null || path.startsWith(sessionWorkDir) ) {
-                    stateFor(path).completedConsumers.add(task.processor)
-                }
+            final ArtifactState existing = artifactStates.get(path)
+            if( existing != null ) {
+                existing.completedConsumers.add(task.processor)
+            }
+            else if( sessionWorkDir == null || path.startsWith(sessionWorkDir) ) {
+                stateFor(path).completedConsumers.add(task.processor)
             }
         }
 
@@ -1234,18 +1179,17 @@ final class GcArtifactRegistry {
             return false
 
         switch( demand.kind ) {
-        case DemandKind.TERMINAL:
+        case GcProcessGraph.PortRouteKind.TERMINAL:
             return true
 
-        case DemandKind.DIRECT:
+        case GcProcessGraph.PortRouteKind.DIRECT:
             if( !demand.ambiguous
                     && !hasUnsafeReservationConsumer(demand.expectedConsumers)
-                    && !demand.expectedConsumers.isEmpty()
                     && state.completedConsumers.containsAll(demand.expectedConsumers) )
                 return true
             return outputPortsClosed.contains(demand.port)
 
-        case DemandKind.FALLBACK:
+        case GcProcessGraph.PortRouteKind.FALLBACK:
             if( graph.routeKind(demand.port) == GcProcessGraph.PortRouteKind.DIRECT )
                 return outputPortsClosed.contains(demand.port)
 
@@ -1257,10 +1201,8 @@ final class GcArtifactRegistry {
             return (!hasUnsafeReservationConsumer(demand.expectedConsumers)
                     && hasConcreteRuntimeConsumer(state, demand))
                 || outputPortsClosed.contains(demand.port)
-
-        default:
-            return outputPortsClosed.contains(demand.port)
         }
+        return outputPortsClosed.contains(demand.port)
     }
 
     private List<DeletionResult> deleteReadyArtifacts(Collection<Path> rawCandidates) {
@@ -1299,8 +1241,6 @@ final class GcArtifactRegistry {
     }
 
     private static boolean hasConcreteRuntimeConsumer(ArtifactState state, PortDemand demand) {
-        if( demand.expectedConsumers.isEmpty() )
-            return true
         for( TaskProcessor consumer : demand.expectedConsumers ) {
             if( state.completedConsumers.contains(consumer) )
                 return true
@@ -1336,7 +1276,6 @@ final class GcArtifactRegistry {
 
     private void removeArtifactState(ArtifactState state) {
         artifactStates.remove(state.path)
-        ownerByArtifact.remove(state.path)
 
         for( GcProcessGraph.OutputPort port : state.demands.keySet() ) {
             final Set<Path> paths = artifactsByPort.get(port)
@@ -1469,10 +1408,6 @@ final class GcArtifactRegistry {
         if( declaration == null || backing == null )
             return
         deferredPublicationBackings.put(declaration, backing)
-    }
-
-    private void retainPublishedArtifact(Path rawBacking) {
-        retainArtifactConservatively(rawBacking)
     }
 
     private void retainArtifactConservatively(Path rawPath) {
@@ -1818,10 +1753,10 @@ final class GcArtifactRegistry {
         if( targets.isEmpty() )
             return retained
 
-        for( Path source : new ArrayList<Path>(ownerByArtifact.keySet()) ) {
-            if( !overlapsAnyPhysicalTree(source, targets) )
+        for( ArtifactState state : new ArrayList<ArtifactState>(artifactStates.values()) ) {
+            if( state.owner == null || !overlapsAnyPhysicalTree(state.path, targets) )
                 continue
-            retainArtifactConservatively(source)
+            retainArtifactConservatively(state.path)
             retained = true
         }
         if( inputSources != null ) {
@@ -1940,16 +1875,11 @@ final class GcArtifactRegistry {
         if( Files.isSymbolicLink(artifact) )
             return symbolicLinkTarget(artifact)
 
-        final Path root = normalize(workDir, null)
-        Path current = artifact.parent
-        while( current != null && current.startsWith(root) && !current.equals(root) ) {
-            if( Files.isSymbolicLink(current) ) {
-                final Path target = symbolicLinkTarget(current)
-                return target != null ? target.resolve(current.relativize(artifact)).normalize() : null
-            }
-            current = current.parent
-        }
-        return null
+        final Path symlinkAncestor = firstSymlinkAncestor(artifact, workDir)
+        if( symlinkAncestor == null )
+            return null
+        final Path target = symbolicLinkTarget(symlinkAncestor)
+        return target != null ? target.resolve(symlinkAncestor.relativize(artifact)).normalize() : null
     }
 
     private static boolean overlapsAnyPhysicalTree(Path source, Collection<Path> targets) {
@@ -1974,15 +1904,18 @@ final class GcArtifactRegistry {
     private static boolean hasSymlinkAncestor(Path artifact, Path workDir) {
         if( artifact == null || workDir == null )
             return true
+        return firstSymlinkAncestor(artifact, workDir) != null
+    }
 
+    private static Path firstSymlinkAncestor(Path artifact, Path workDir) {
         final Path root = normalize(workDir, null)
         Path current = artifact.parent
         while( current != null && current.startsWith(root) && !current.equals(root) ) {
             if( Files.isSymbolicLink(current) )
-                return true
+                return current
             current = current.parent
         }
-        return false
+        return null
     }
 
     private static Path symbolicLinkTarget(Path link) {
@@ -2214,12 +2147,11 @@ final class GcArtifactRegistry {
         return promoted
     }
 
-    private Set<TaskProcessor> releaseTaskHolds(TaskRun holder) {
+    private void releaseTaskHolds(TaskRun holder) {
         final Set<Path> paths = heldArtifactsByTask.remove(holder)
         if( paths == null || paths.isEmpty() )
-            return Collections.emptySet()
+            return
 
-        final Set<TaskProcessor> owners = newIdentityProcessSet()
         for( Path path : paths ) {
             final Set<TaskRun> holders = taskHoldsByArtifact.get(path)
             if( holders != null ) {
@@ -2227,12 +2159,7 @@ final class GcArtifactRegistry {
                 if( holders.isEmpty() )
                     taskHoldsByArtifact.remove(path)
             }
-
-            final TaskProcessor owner = ownerByArtifact.get(path)
-            if( owner != null )
-                owners.add(owner)
         }
-        return owners
     }
 
     private Set<Path> releaseProcessHoldsPaths(TaskProcessor holder) {
@@ -2394,9 +2321,9 @@ final class GcArtifactRegistry {
             return 'UNKNOWN'
         boolean allTerminal = true
         for( PortDemand demand : state.demands.values() ) {
-            if( demand.kind == DemandKind.FALLBACK )
+            if( demand.kind == GcProcessGraph.PortRouteKind.FALLBACK )
                 return 'FALLBACK'
-            if( demand.kind != DemandKind.TERMINAL )
+            if( demand.kind != GcProcessGraph.PortRouteKind.TERMINAL )
                 allTerminal = false
         }
         return allTerminal ? 'TERMINAL' : 'DIRECT'
@@ -2430,24 +2357,13 @@ final class GcArtifactRegistry {
         return Collections.unmodifiableList(results)
     }
 
-    private static Update emptyUpdate(TaskProcessor process, String keepReason=null) {
-        return update(
-            process,
+    private static Update emptyUpdate(String keepReason=null) {
+        return new Update(
             Collections.<Path>emptyList(),
             Collections.<Path>emptyList(),
             Collections.<DeletionResult>emptyList(),
             keepReason
         )
-    }
-
-    private static Update update(
-        TaskProcessor process,
-        Collection<Path> tracked,
-        Collection<Path> held,
-        Collection<DeletionResult> deletions,
-        String keepReason=null
-    ) {
-        return new Update(process, tracked, held, deletions, keepReason)
     }
 
     /* Nextflow 26.04.0 can hand a staged input over as a TaskPath, which has no

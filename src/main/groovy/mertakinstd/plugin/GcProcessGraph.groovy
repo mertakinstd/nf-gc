@@ -15,17 +15,6 @@
  */
 package mertakinstd.plugin
 
-import java.util.ArrayDeque
-import java.util.ArrayList
-import java.util.Collection
-import java.util.Collections
-import java.util.IdentityHashMap
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
-import java.util.List
-import java.util.Map
-import java.util.Set
-
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
 import groovyx.gpars.dataflow.operator.DataflowProcessor
@@ -125,28 +114,6 @@ final class GcProcessGraph {
     @PackageScope
     GcProcessGraph(
         Map<TaskProcessor, Set<TaskProcessor>> consumers,
-        Map<TaskProcessor, Set<TaskProcessor>> producers
-    ) {
-        this(
-            consumers,
-            producers,
-            new IdentityHashMap<TaskProcessor, Set<OutputPort>>(),
-            new LinkedHashMap<OutputPort, Set<TaskProcessor>>(),
-            new IdentityHashMap<TaskProcessor, Set<OutputPort>>(),
-            new LinkedHashMap<OutputPort, PortRouteKind>(),
-            new LinkedHashMap<OutputPort, Set<DataflowProcessor>>(),
-            new LinkedHashSet<OutputPort>(),
-            new LinkedHashSet<OutputPort>()
-        )
-        for( TaskProcessor process : consumers.keySet() ) {
-            this.outputPorts.put(process, new LinkedHashSet<OutputPort>())
-            this.inputPorts.put(process, new LinkedHashSet<OutputPort>())
-        }
-    }
-
-    @PackageScope
-    GcProcessGraph(
-        Map<TaskProcessor, Set<TaskProcessor>> consumers,
         Map<TaskProcessor, Set<TaskProcessor>> producers,
         Map<TaskProcessor, Set<OutputPort>> outputPorts,
         Map<OutputPort, Set<TaskProcessor>> consumersByPort,
@@ -205,22 +172,10 @@ final class GcProcessGraph {
             if( process == null )
                 continue
 
-            consumers.put(process, findImmediateConsumers(vertex, outgoing))
+            consumers.put(process, newIdentityProcessSet())
             producers.put(process, newIdentityProcessSet())
             outputPorts.put(process, new LinkedHashSet<OutputPort>())
             inputPorts.put(process, new LinkedHashSet<OutputPort>())
-        }
-
-        for( Map.Entry<TaskProcessor, Set<TaskProcessor>> entry : consumers.entrySet() ) {
-            final TaskProcessor producer = entry.key
-            for( TaskProcessor consumer : entry.value ) {
-                final Set<TaskProcessor> upstream = producers.get(consumer)
-                if( upstream == null )
-                    throw new IllegalStateException(
-                        "DAG consumer is missing a process vertex: ${consumer.name}"
-                    )
-                upstream.add(producer)
-            }
         }
 
         for( DAG.Vertex vertex : dag.vertices ) {
@@ -236,9 +191,12 @@ final class GcProcessGraph {
             final Set<Object> topicChannels = topicOutputChannels(process)
 
             final Map<Object, List<DAG.Edge>> byChannel = new IdentityHashMap<>()
+            final List<DAG.Edge> nullChannelEdges = new ArrayList<>()
             for( DAG.Edge edge : outgoing.get(vertex) ?: Collections.<DAG.Edge>emptyList() ) {
-                if( edge.channel == null )
+                if( edge.channel == null ) {
+                    nullChannelEdges.add(edge)
                     continue
+                }
                 List<DAG.Edge> sameChannel = byChannel.get(edge.channel)
                 if( sameChannel == null ) {
                     sameChannel = new ArrayList<DAG.Edge>()
@@ -247,10 +205,15 @@ final class GcProcessGraph {
                 sameChannel.add(edge)
             }
 
+            final Set<TaskProcessor> processConsumers = consumers.get(process)
+            if( !nullChannelEdges.isEmpty() )
+                processConsumers.addAll(analyzeRoute(nullChannelEdges, outgoing, process).consumers)
+
             for( Map.Entry<Object, List<DAG.Edge>> entry : byChannel.entrySet() ) {
                 final OutputPort port = new OutputPort(process, entry.key)
                 final RouteInfo route = analyzeRoute(entry.value, outgoing, process)
                 final Set<TaskProcessor> portConsumers = route.consumers
+                processConsumers.addAll(portConsumers)
                 final boolean requiresGlobalSeal = !producersComplete
                     || topicChannels == null
                     || topicChannels.contains(entry.key)
@@ -293,6 +256,18 @@ final class GcProcessGraph {
                 consumersByPort.put(port, newIdentityProcessSet())
                 routeKinds.put(port, PortRouteKind.FALLBACK)
                 runtimeClosureProcessors.put(port, Collections.<DataflowProcessor>emptySet())
+            }
+        }
+
+        for( Map.Entry<TaskProcessor, Set<TaskProcessor>> entry : consumers.entrySet() ) {
+            final TaskProcessor producer = entry.key
+            for( TaskProcessor consumer : entry.value ) {
+                final Set<TaskProcessor> upstream = producers.get(consumer)
+                if( upstream == null )
+                    throw new IllegalStateException(
+                        "DAG consumer is missing a process vertex: ${consumer.name}"
+                    )
+                upstream.add(producer)
             }
         }
 
@@ -659,54 +634,6 @@ final class GcProcessGraph {
         catch( Exception ignored ) {
             return false
         }
-    }
-
-    private static Set<TaskProcessor> findImmediateConsumers(
-        DAG.Vertex source,
-        Map<DAG.Vertex, List<DAG.Edge>> outgoing
-    ) {
-        final List<DAG.Edge> first = outgoing.get(source)
-        return first == null
-            ? newIdentityProcessSet()
-            : findImmediateConsumers(first, outgoing, source.process)
-    }
-
-    private static Set<TaskProcessor> findImmediateConsumers(
-        Collection<DAG.Edge> first,
-        Map<DAG.Vertex, List<DAG.Edge>> outgoing,
-        TaskProcessor sourceProcess
-    ) {
-        final Set<TaskProcessor> result = newIdentityProcessSet()
-        final Set<DAG.Vertex> visited = newIdentityVertexSet()
-        final ArrayDeque<DAG.Vertex> queue = new ArrayDeque<>()
-
-        for( DAG.Edge edge : first ) {
-            if( edge.to != null )
-                queue.add(edge.to)
-        }
-
-        while( !queue.isEmpty() ) {
-            final DAG.Vertex current = queue.removeFirst()
-            if( !visited.add(current) )
-                continue
-
-            final TaskProcessor process = current.process
-            if( process != null ) {
-                if( sourceProcess == null || !process.is(sourceProcess) )
-                    result.add(process)
-                continue
-            }
-
-            final List<DAG.Edge> next = outgoing.get(current)
-            if( next == null )
-                continue
-            for( DAG.Edge edge : next ) {
-                if( edge.to != null )
-                    queue.add(edge.to)
-            }
-        }
-
-        return result
     }
 
     private static Set<TaskProcessor> newIdentityProcessSet() {

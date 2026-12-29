@@ -19,11 +19,6 @@ package mertakinstd.plugin
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
-import java.util.ArrayList
-import java.util.Collections
-import java.util.List
-import java.util.LinkedHashSet
-import java.util.Set
 import java.util.function.BiConsumer
 import java.util.function.Consumer
 
@@ -141,14 +136,8 @@ class GcObserver implements TraceObserverV2 {
     @Override
     void onTaskStart(TaskEvent event) {
         final TaskRun task = event?.handler?.task
-        if( task == null )
-            return
-
-        if( traceFile != null )
+        if( task != null && traceFile != null )
             record('TASK_START', taskTraceDetail(event, task))
-
-        if( artifactRegistry != null )
-            artifactRegistry.onTaskStart(task)
     }
 
     @Override

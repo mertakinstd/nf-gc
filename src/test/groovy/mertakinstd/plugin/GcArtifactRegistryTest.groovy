@@ -119,7 +119,7 @@ class GcArtifactRegistryTest extends Specification {
         )
 
         when:
-        registry.onTaskStart(relayTask)
+        registry.onTaskPending(relayTask)
         def producerClosed = registry.onDependencyClosed(producer)
         def producerUpdate = registry.onTaskComplete(producerTask)
 
@@ -172,7 +172,7 @@ class GcArtifactRegistryTest extends Specification {
 
         when:
         registry.onTaskComplete(producerTask)
-        registry.onTaskStart(consumerTask)
+        registry.onTaskPending(consumerTask)
         def producerClosed = registry.onDependencyClosed(producer)
 
         then:

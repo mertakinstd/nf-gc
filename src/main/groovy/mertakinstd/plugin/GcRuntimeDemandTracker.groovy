@@ -15,14 +15,6 @@
  */
 package mertakinstd.plugin
 
-import java.util.Collection
-import java.util.Collections
-import java.util.IdentityHashMap
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
-import java.util.List
-import java.util.Map
-import java.util.Set
 import java.util.function.Consumer
 
 import groovy.transform.CompileStatic
@@ -49,7 +41,6 @@ final class GcRuntimeDemandTracker {
     private final Consumer<Collection<GcArtifactRegistry.DeletionResult>> deletionSink
     private final Map<GcProcessGraph.OutputPort, Set<DataflowProcessor>> pendingByPort = new LinkedHashMap<>()
     private final Map<DataflowProcessor, Set<GcProcessGraph.OutputPort>> portsByProcessor = new IdentityHashMap<>()
-    private final Set<DataflowProcessor> listenedProcessors = newIdentityProcessorSet()
 
     GcRuntimeDemandTracker(
         GcProcessGraph graph,
@@ -89,22 +80,23 @@ final class GcRuntimeDemandTracker {
                 pendingByPort.put(port, pending)
 
                 for( DataflowProcessor processor : processors ) {
+                    if( processor == null )
+                        continue
                     Set<GcProcessGraph.OutputPort> ports = portsByProcessor.get(processor)
-                    if( ports == null ) {
+                    final boolean firstRegistration = (ports == null)
+                    if( firstRegistration ) {
                         ports = new LinkedHashSet<GcProcessGraph.OutputPort>()
                         portsByProcessor.put(processor, ports)
                     }
                     ports.add(port)
-                    attachProcessor(processor)
+                    if( firstRegistration )
+                        attachProcessor(processor)
                 }
             }
         }
     }
 
     private void attachProcessor(DataflowProcessor processor) {
-        if( processor == null || !listenedProcessors.add(processor) )
-            return
-
         processor.addDataflowEventListener(new DataflowEventAdapter() {
             @Override
             void afterStop(DataflowProcessor stopped) {
