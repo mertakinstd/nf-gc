@@ -4,6 +4,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 import nextflow.Session
+import nextflow.processor.TaskProcessor
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -39,5 +40,25 @@ class GcObserverTraceTest extends Specification {
 
         cleanup:
         unwritableParent.toFile().setWritable(true, true)
+    }
+
+    def 'disables GC cleanly without throwing when onFlowBegin initialization fails'() {
+        given:
+        def observer = new GcObserver(new GcConfig(GcMode.ARTIFACT))
+        def session = Mock(Session) {
+            getConfig() >> [:]
+            getDag() >> null
+            isSuccess() >> true
+        }
+        def process = Mock(TaskProcessor) { getName() >> 'PROC' }
+
+        when:
+        observer.onFlowCreate(session)
+        observer.onFlowBegin()
+        observer.onProcessTerminate(process)
+        observer.onFlowComplete()
+
+        then:
+        noExceptionThrown()
     }
 }

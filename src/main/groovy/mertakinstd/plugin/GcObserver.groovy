@@ -47,6 +47,7 @@ class GcObserver implements TraceObserverV2 {
     private GcProcessGraph processGraph
     private GcArtifactRegistry artifactRegistry
     private GcRuntimeDemandTracker runtimeDemandTracker
+    private boolean initFailed
 
     GcObserver(GcConfig config) {
         if( config == null )
@@ -68,36 +69,45 @@ class GcObserver implements TraceObserverV2 {
 
     @Override
     void onFlowBegin() {
-        telemetry.onFlowBegin()
         record('FLOW_BEGIN')
 
-        if( session == null )
-            throw new IllegalStateException('nf-gc flow began before session initialization')
+        try {
+            if( session == null )
+                throw new IllegalStateException('nf-gc flow began before session initialization')
 
-        this.processGraph = GcProcessGraph.from(session.dag)
-        final BiConsumer<String,String> traceSink = traceFile == null
-            ? null
-            : new BiConsumer<String,String>() {
-                @Override
-                void accept(String event, String detail) {
-                    record(event, detail)
+            this.processGraph = GcProcessGraph.from(session.dag)
+            final BiConsumer<String,String> traceSink = traceFile == null
+                ? null
+                : new BiConsumer<String,String>() {
+                    @Override
+                    void accept(String event, String detail) {
+                        record(event, detail)
+                    }
                 }
-            }
-        this.artifactRegistry = new GcArtifactRegistry(processGraph, session, gcMode, traceSink, telemetry)
-        configureWorkflowOutputProvenance()
-        this.runtimeDemandTracker = new GcRuntimeDemandTracker(
-            processGraph,
-            artifactRegistry,
-            new Consumer<Collection<GcArtifactRegistry.DeletionResult>>() {
-                @Override
-                void accept(Collection<GcArtifactRegistry.DeletionResult> results) {
-                    recordDeletions(results)
+            this.artifactRegistry = new GcArtifactRegistry(processGraph, session, gcMode, traceSink, telemetry)
+            configureWorkflowOutputProvenance()
+            this.runtimeDemandTracker = new GcRuntimeDemandTracker(
+                processGraph,
+                artifactRegistry,
+                new Consumer<Collection<GcArtifactRegistry.DeletionResult>>() {
+                    @Override
+                    void accept(Collection<GcArtifactRegistry.DeletionResult> results) {
+                        recordDeletions(results)
+                    }
                 }
-            }
-        )
-        runtimeDemandTracker.attach()
-        recordGraph(processGraph)
-        log.debug "nf-gc flow begun with ${processGraph.processes.size()} processes using gc_mode=${gcMode.configValue}"
+            )
+            runtimeDemandTracker.attach()
+            telemetry.onFlowBegin()
+            recordGraph(processGraph)
+            log.debug "nf-gc flow begun with ${processGraph.processes.size()} processes using gc_mode=${gcMode.configValue}"
+        }
+        catch( Throwable e ) {
+            this.initFailed = true
+            this.processGraph = null
+            this.artifactRegistry = null
+            this.runtimeDemandTracker = null
+            log.warn "nf-gc initialization failed; GC disabled for this run: ${e.message}", e
+        }
     }
 
     @Override
@@ -109,6 +119,9 @@ class GcObserver implements TraceObserverV2 {
     @Override
     void onProcessTerminate(TaskProcessor process) {
         record('PROCESS_TERMINATE', process.name)
+
+        if( initFailed )
+            return
 
         if( artifactRegistry == null || processGraph == null || !processGraph.contains(process) ) {
             record('DEPENDENCY_UNKNOWN', process.name)
