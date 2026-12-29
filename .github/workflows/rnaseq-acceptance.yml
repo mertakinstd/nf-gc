@@ -62,6 +62,7 @@ jobs:
           retention-days: 7
           path: |
             .ci/rnaseq-acceptance/*/nf-gc-events.tsv
+            .ci/rnaseq-acceptance/*/nf-gc-trace-*.tsv
             .ci/rnaseq-acceptance/*/trace.tsv
             .ci/rnaseq-acceptance/*/nextflow.log
             .ci/rnaseq-acceptance/*/console.log

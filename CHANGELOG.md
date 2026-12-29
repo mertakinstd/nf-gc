@@ -2,6 +2,25 @@
 
 All notable changes to `nf-gc` are documented in this file.
 
+## 0.5.0 - 2026-12-29
+
+### Added
+
+- Added per-run GC event trace output (`nf-gc-trace-<runName>.tsv`), enabled by default via `nfGc.trace = true` with optional local directory override `nfGc.trace_dir` (defaults to the launch directory). The 14-column TSV streams live and counterfactual peak-disk metrics (`live_tracked_bytes`, `live_owned_bytes`, `cumulative_owned_bytes`, `lifetime_ms`, `phase`, `route`, `reason`, `path`) with lazy `CREATE_NEW` collision-safe opening and fail-open I/O, deduplicating physical bytes across large directories (`>4096` entries), overlapping outputs, and hardlinked siblings.
+- Added an always-on single-line end-of-run peak-disk summary via Nextflow's console-visible `nextflow.gc` logger (visible in both terminal output and `.nextflow.log`, respecting `-q` and `-ansi-log`, and suppressed on `inspect`/`-preview`/compile failures).
+- Documented `nf-gc`'s forward-only rolling 3-family stable Nextflow support policy in `README.md`.
+
+### Changed
+
+- Updated the pinned Nextflow 26.10 runtime and default development runtime to `26.10.9` (test matrix: `26.04.0`, `26.04.9`, and `26.10.9`; the plugin still compiles against and requires `>=26.04.0`).
+- Expanded the functional regression suite to execute in both `artifact` and `process` modes, and added opt-in local test sharding (`NF_GC_TEST_SHARDS`) and offline JVM test flags.
+- Verified and uploaded `nf-gc-trace-*.tsv` in the `nf-core/rnaseq` acceptance workflow.
+
+### Fixed
+
+- Retained upstream owned artifacts referenced through symlinks inside declared directory outputs or staged inside enclosing directory outputs.
+- Hardened lifecycle, retry/failure, cache, pass-through lineage, graph-leaf, and symlink/directory retention boundaries, and fixed registry state cleanup and trace I/O edge cases.
+
 ## 0.4.0 - 2026-12-01
 
 ### Added

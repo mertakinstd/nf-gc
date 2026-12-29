@@ -93,6 +93,12 @@ run_case() {
         echo "Missing Nextflow trace for $case_name" >&2
         exit 1
     }
+    local gc_trace
+    gc_trace="$(find "$run_dir" -maxdepth 1 -name 'nf-gc-trace-*.tsv' -type f -size +0c | head -n 1)"
+    [[ -n "$gc_trace" ]] || {
+        echo "Missing public nf-gc trace TSV for $case_name" >&2
+        exit 1
+    }
 }
 
 # Install the exact working-tree plugin into the pinned local NXF_HOME used by env.sh.
