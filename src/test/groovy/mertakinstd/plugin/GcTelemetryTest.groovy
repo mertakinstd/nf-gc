@@ -16,7 +16,7 @@ class GcTelemetryTest extends Specification {
     def 'streams exact live and counterfactual peak-disk metrics to trace TSV and summary line'() {
         given:
         def traceDir = tempDir.resolve('traces')
-        def config = new GcConfig(GcMode.ARTIFACT, true, true, traceDir.toString())
+        def config = new GcConfig(GcMode.ARTIFACT, true, traceDir.toString())
         def telemetry = new GcTelemetry(config)
         def session = Mock(Session) { getRunName() >> 'focused_brenner' }
         def align = Mock(TaskProcessor) { getName() >> 'STAR_ALIGN' }
@@ -76,7 +76,7 @@ class GcTelemetryTest extends Specification {
         def now = System.currentTimeMillis()
 
         when: 'a preview or zero-event run completes without creating any file'
-        def emptyRun = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, true, traceDir.toString()))
+        def emptyRun = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, traceDir.toString()))
         emptyRun.onFlowCreate(session)
         emptyRun.onFlowComplete(true)
 
@@ -84,7 +84,7 @@ class GcTelemetryTest extends Specification {
         !Files.exists(traceDir)
 
         when: 'two runs share trace_dir and runName, with retained and failed outcomes'
-        def run1 = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, true, traceDir.toString()))
+        def run1 = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, traceDir.toString()))
         run1.onFlowCreate(session)
         run1.onFlowBegin()
         run1.onArtifactTracked('PROC', Path.of('/work/a.bin'), 1048575L, 'DIRECT', now, '1', 'PROC (1)')
@@ -95,7 +95,7 @@ class GcTelemetryTest extends Specification {
         )])
         run1.onFlowComplete(false)
 
-        def run2 = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, true, traceDir.toString()))
+        def run2 = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, traceDir.toString()))
         run2.onFlowCreate(session)
         run2.onFlowBegin()
         /* 1 B freed out of 10 GB (<0.05%) must not print (-0.0%); zero-byte hardlink delete keeps live bytes intact */
@@ -130,14 +130,14 @@ class GcTelemetryTest extends Specification {
         def now = System.currentTimeMillis()
 
         when: 'trace_dir contains an invalid NUL character'
-        def badPathTelemetry = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, true, "bad\u0000dir"))
+        def badPathTelemetry = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, "bad\u0000dir"))
         badPathTelemetry.onFlowCreate(Mock(Session) { getRunName() >> 'bad_path' })
         badPathTelemetry.onFlowBegin()
         badPathTelemetry.onArtifactTracked('PROC', Path.of('/work/a.txt'), 128L, 'DIRECT', now, '1', 'PROC (1)')
         badPathTelemetry.onFlowComplete(true)
 
         and: 'trace_dir is unwritable'
-        def roTelemetry = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, true, roDir.toString()))
+        def roTelemetry = new GcTelemetry(new GcConfig(GcMode.ARTIFACT, true, roDir.toString()))
         roTelemetry.onFlowCreate(Mock(Session) { getRunName() >> 'ro_run' })
         roTelemetry.onFlowBegin()
         roTelemetry.onArtifactTracked('PROC', Path.of('/work/a.txt'), 128L, 'DIRECT', now, '1', 'PROC (1)')

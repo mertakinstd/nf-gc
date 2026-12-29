@@ -23,12 +23,18 @@ import java.util.regex.Pattern
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
 import nextflow.Session
+import nextflow.config.spec.ConfigOption
+import nextflow.config.spec.ConfigScope
+import nextflow.config.spec.ScopeName
+import nextflow.script.dsl.Description
 
 /**
- * Resolves nf-gc public configuration from the Nextflow session.
+ * Declares and resolves nf-gc public configuration from the Nextflow session.
  */
+@ScopeName(GcConfig.CONFIG_SCOPE)
+@Description('Configures nf-gc garbage-collection behavior and run trace output')
 @CompileStatic
-final class GcConfig {
+final class GcConfig implements ConfigScope {
 
     static final String CONFIG_SCOPE = 'nfGc'
     static final String MODE_KEY = 'gc_mode'
@@ -38,29 +44,39 @@ final class GcConfig {
     private static final Set<String> KNOWN_KEYS = Set.of(MODE_KEY, TRACE_KEY, TRACE_DIR_KEY)
     private static final Pattern URI_SCHEME = Pattern.compile('^[A-Za-z][A-Za-z0-9+.-]*://.*')
 
-    final GcMode mode
-    final boolean modeExplicit
+    @ConfigOption
+    @Description('Garbage-collection dependency policy: artifact or process')
+    final String gc_mode
+
+    @ConfigOption
+    @Description('Write a per-run GC event trace TSV (nf-gc-trace-<runName>.tsv)')
     final boolean trace
-    final String traceDir
+
+    @ConfigOption
+    @Description('Optional output directory for the GC trace TSV (defaults to the launch directory)')
+    final String trace_dir
+
+    final GcMode mode
+
+    GcConfig() {
+        this(GcMode.ARTIFACT, true, null)
+    }
 
     @PackageScope
-    GcConfig(GcMode mode, boolean modeExplicit=true, boolean trace=false, String traceDir=null) {
+    GcConfig(GcMode mode, boolean trace=false, String traceDir=null) {
         if( mode == null )
             throw new IllegalArgumentException('nf-gc gc_mode must not be null')
         this.mode = mode
-        this.modeExplicit = modeExplicit
+        this.gc_mode = mode.configValue
         this.trace = trace
-        this.traceDir = traceDir
+        this.trace_dir = traceDir
     }
 
     static GcConfig from(Session session) {
         final Object config = session?.config
-        if( !(config instanceof Map) )
-            return new GcConfig(GcMode.ARTIFACT, false, true, null)
-
-        final Object pluginConfig = ((Map) config).get(CONFIG_SCOPE)
+        final Object pluginConfig = config instanceof Map ? ((Map) config).get(CONFIG_SCOPE) : null
         if( pluginConfig == null )
-            return new GcConfig(GcMode.ARTIFACT, false, true, null)
+            return new GcConfig()
 
         if( !(pluginConfig instanceof Map) ) {
             throw new IllegalArgumentException(
@@ -79,10 +95,9 @@ final class GcConfig {
         }
 
         final Object rawMode = scope.get(MODE_KEY)
-        final boolean modeExplicit = rawMode != null
         final boolean trace = parseBoolean(scope.get(TRACE_KEY), true, "${CONFIG_SCOPE}.${TRACE_KEY}")
         final String traceDir = parseDir(scope.get(TRACE_DIR_KEY), "${CONFIG_SCOPE}.${TRACE_DIR_KEY}")
-        return new GcConfig(GcMode.parse(rawMode), modeExplicit, trace, traceDir)
+        return new GcConfig(GcMode.parse(rawMode), trace, traceDir)
     }
 
     private static boolean parseBoolean(Object raw, boolean defaultValue, String optionName) {

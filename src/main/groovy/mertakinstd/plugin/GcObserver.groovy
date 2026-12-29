@@ -50,8 +50,6 @@ class GcObserver implements TraceObserverV2 {
     private Path traceFile
     private Session session
     private GcProcessGraph processGraph
-    private GcDependencyState dependencyState
-    private GcOutputDependencyState outputDependencyState
     private GcArtifactRegistry artifactRegistry
     private GcRuntimeDemandTracker runtimeDemandTracker
 
@@ -82,8 +80,6 @@ class GcObserver implements TraceObserverV2 {
             throw new IllegalStateException('nf-gc flow began before session initialization')
 
         this.processGraph = GcProcessGraph.from(session.dag)
-        this.dependencyState = new GcDependencyState(processGraph)
-        this.outputDependencyState = new GcOutputDependencyState(processGraph, dependencyState)
         final BiConsumer<String,String> traceSink = traceFile == null
             ? null
             : new BiConsumer<String,String>() {
@@ -119,22 +115,13 @@ class GcObserver implements TraceObserverV2 {
     void onProcessTerminate(TaskProcessor process) {
         record('PROCESS_TERMINATE', process.name)
 
-        if( dependencyState == null || processGraph == null || !processGraph.contains(process) ) {
+        if( artifactRegistry == null || processGraph == null || !processGraph.contains(process) ) {
             record('DEPENDENCY_UNKNOWN', process.name)
             log.warn "nf-gc ignored termination for process outside the dependency graph: ${process.name}"
             return
         }
 
         recordDeletions(artifactRegistry.onProcessTerminated(process))
-
-        for( TaskProcessor closed : dependencyState.onProcessTerminate(process) ) {
-            record('DEPENDENCY_CLOSED', closed.name)
-            recordDeletions(artifactRegistry.onDependencyClosed(closed))
-        }
-
-        for( GcProcessGraph.OutputPort port : outputDependencyState.onProcessTerminate(process) )
-            recordDeletions(artifactRegistry.onOutputClosed(port))
-
         log.debug "nf-gc process terminated: ${process.name}"
     }
 

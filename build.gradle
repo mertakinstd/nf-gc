@@ -12,7 +12,7 @@ nextflowPlugin {
     className = 'mertakinstd.plugin.GcPlugin'
     extensionPoints = [
         'mertakinstd.plugin.GcObserverFactory',
-        'mertakinstd.plugin.GcConfigScope'
+        'mertakinstd.plugin.GcConfig'
     ]
 
 }

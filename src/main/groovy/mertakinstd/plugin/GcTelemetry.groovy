@@ -100,14 +100,14 @@ final class GcTelemetry {
             final Path launchDir = session?.workflowMetadata?.launchDir != null
                 ? session.workflowMetadata.launchDir.toAbsolutePath().normalize()
                 : Path.of('').toAbsolutePath().normalize()
-            this.traceDirectory = config.traceDir != null
-                ? launchDir.resolve(config.traceDir).normalize()
+            this.traceDirectory = config.trace_dir != null
+                ? launchDir.resolve(config.trace_dir).normalize()
                 : launchDir
             this.traceSuffix = resolveRunSuffix(session?.runName)
             this.traceEnabled = true
         }
         catch( Exception e ) {
-            SUMMARY_LOG.warn("nf-gc could not resolve GC trace path (${config.traceDir ?: 'launchDir'}): ${e.message}; disabling trace output")
+            SUMMARY_LOG.warn("nf-gc could not resolve GC trace path (${config.trace_dir ?: 'launchDir'}): ${e.message}; disabling trace output")
             disableTraceWriter()
         }
     }
@@ -265,7 +265,7 @@ final class GcTelemetry {
                 sb.append(String.format(Locale.ROOT, ' (-%.1f%%)', tenthsPct / 10.0d))
         }
         if( traceEnabled && tracePath != null ) {
-            final String displayPath = config.traceDir != null
+            final String displayPath = config.trace_dir != null
                 ? tracePath.toString()
                 : tracePath.fileName.toString()
             sb.append(' | trace: ').append(displayPath)

@@ -11,10 +11,10 @@ import spock.lang.Specification
  */
 class GcConfigTest extends Specification {
 
-    def 'defaults gc_mode to artifact and trace to true when nf-gc config is absent'() {
+    def 'defaults gc_mode to artifact and trace to true when nf-gc config is absent or empty'() {
         given:
         def session = Mock(Session) {
-            getConfig() >> [:]
+            getConfig() >> rawConfig
         }
 
         when:
@@ -22,53 +22,29 @@ class GcConfigTest extends Specification {
 
         then:
         config.mode == GcMode.ARTIFACT
-        !config.modeExplicit
         config.trace
-        config.traceDir == null
+        config.trace_dir == null
+
+        where:
+        rawConfig << [[:], [nfGc: [:]]]
     }
 
-    def 'defaults gc_mode to artifact and trace to true when nfGc scope omits keys'() {
+    def 'resolves explicit gc_mode values'() {
         given:
         def session = Mock(Session) {
-            getConfig() >> [nfGc: [:]]
+            getConfig() >> [nfGc: [gc_mode: rawMode]]
         }
 
         when:
         def config = GcConfig.from(session)
 
         then:
-        config.mode == GcMode.ARTIFACT
-        !config.modeExplicit
-        config.trace
-        config.traceDir == null
-    }
+        config.mode == expectedMode
 
-    def 'resolves explicit process gc_mode'() {
-        given:
-        def session = Mock(Session) {
-            getConfig() >> [nfGc: [gc_mode: 'process']]
-        }
-
-        when:
-        def config = GcConfig.from(session)
-
-        then:
-        config.mode == GcMode.PROCESS
-        config.modeExplicit
-    }
-
-    def 'resolves explicit artifact gc_mode'() {
-        given:
-        def session = Mock(Session) {
-            getConfig() >> [nfGc: [gc_mode: 'artifact']]
-        }
-
-        when:
-        def config = GcConfig.from(session)
-
-        then:
-        config.mode == GcMode.ARTIFACT
-        config.modeExplicit
+        where:
+        rawMode    | expectedMode
+        'process'  | GcMode.PROCESS
+        'artifact' | GcMode.ARTIFACT
     }
 
     def 'rejects an unknown gc_mode instead of silently falling back'() {
@@ -99,19 +75,14 @@ class GcConfigTest extends Specification {
         error.message == "nf-gc config 'nfGc' must be a configuration scope"
     }
 
-    def 'formal config scope defaults gc_mode to artifact'() {
-        expect:
-        new GcConfigScope().gc_mode == 'artifact'
-    }
+    def 'formal config scope exposes default options via no-arg constructor'() {
+        when:
+        def scope = new GcConfig()
 
-    def 'formal config scope preserves an explicit artifact mode'() {
-        expect:
-        new GcConfigScope([gc_mode: 'artifact']).gc_mode == 'artifact'
-    }
-
-    def 'formal config scope preserves an explicit process mode'() {
-        expect:
-        new GcConfigScope([gc_mode: 'process']).gc_mode == 'process'
+        then:
+        scope.gc_mode == 'artifact'
+        scope.trace
+        scope.trace_dir == null
     }
 
     def 'resolves trace toggle and optional trace_dir and rejects invalid values'() {
@@ -144,11 +115,9 @@ class GcConfigTest extends Specification {
 
         expect:
         GcConfig.from(enabledWithDir).trace
-        GcConfig.from(enabledWithDir).traceDir == '/tmp/gc-traces'
+        GcConfig.from(enabledWithDir).trace_dir == '/tmp/gc-traces'
         !GcConfig.from(disabled).trace
-        GcConfig.from(disabled).traceDir == null
-        new GcConfigScope().trace
-        new GcConfigScope().trace_dir == null
+        GcConfig.from(disabled).trace_dir == null
 
         when:
         GcConfig.from(badTrace)

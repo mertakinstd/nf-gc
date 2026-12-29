@@ -32,11 +32,7 @@ class GcObserverFactory implements TraceObserverFactoryV2 {
     @Override
     Collection<TraceObserverV2> create(Session session) {
         final GcConfig config = GcConfig.from(session)
-        if( config.modeExplicit )
-            log.info "nf-gc using gc_mode='${config.mode.configValue}'"
-        else
-            log.info "nf-gc gc_mode not configured; using default '${config.mode.configValue}'"
-
+        log.info "nf-gc using gc_mode='${config.mode.configValue}'"
         return List.<TraceObserverV2>of(new GcObserver(config))
     }
 }

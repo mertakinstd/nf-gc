@@ -37,6 +37,7 @@ import java.util.Set
 import java.util.function.BiConsumer
 
 import groovy.transform.CompileStatic
+import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
 import nextflow.Session
 import nextflow.extension.CH
@@ -272,7 +273,7 @@ final class GcArtifactRegistry {
     GcArtifactRegistry(
         GcProcessGraph graph,
         Session session=null,
-        GcMode gcMode=GcMode.PROCESS,
+        GcMode gcMode=GcMode.ARTIFACT,
         BiConsumer<String,String> traceSink=null,
         GcTelemetry telemetry=null
     ) {
@@ -284,7 +285,7 @@ final class GcArtifactRegistry {
         this.session = session
         this.gcMode = gcMode
         this.traceSink = traceSink
-        this.telemetry = telemetry
+        this.telemetry = telemetry ?: new GcTelemetry(new GcConfig(gcMode))
     }
 
 
@@ -330,8 +331,7 @@ final class GcArtifactRegistry {
      * completed.
      */
     synchronized List<DeletionResult> onFlowComplete() {
-        if( telemetry != null )
-            telemetry.beginFlowComplete()
+        telemetry.beginFlowComplete()
         if( !successfulFlowCompletion() )
             return Collections.emptyList()
 
@@ -740,11 +740,11 @@ final class GcArtifactRegistry {
             )
         }
 
-        final String taskId = telemetry != null ? taskIdOf(task) : null
-        final String taskName = telemetry != null ? taskNameOf(task) : null
-        final long nowMs = telemetry != null ? System.currentTimeMillis() : 0L
-        final Set<Object> seenFileKeys = telemetry != null ? new HashSet<Object>() : null
-        if( telemetry != null && !plan.ownedOutputs.isEmpty() ) {
+        final String taskId = taskIdOf(task)
+        final String taskName = taskNameOf(task)
+        final long nowMs = System.currentTimeMillis()
+        final Set<Object> seenFileKeys = new HashSet<Object>()
+        if( !plan.ownedOutputs.isEmpty() ) {
             final Set<Path> reclaimableSet = new LinkedHashSet<>(plan.reclaimableOwnedOutputs)
             for( Path artifact : plan.ownedOutputs ) {
                 if( reclaimableSet.contains(artifact) )
@@ -770,7 +770,7 @@ final class GcArtifactRegistry {
 
         if( !plan.ownedOutputs.isEmpty() && plan.lifecycleCandidates.isEmpty() ) {
             final String reason = plan.filesystemFallback ? KEEP_UNKNOWN : KEEP_PUBLISH_DIR
-            if( telemetry != null && releasedInputDeletions.isEmpty() )
+            if( releasedInputDeletions.isEmpty() )
                 telemetry.flush()
             return update(
                 process,
@@ -812,7 +812,7 @@ final class GcArtifactRegistry {
                 addArtifactDemands(state, ports)
             }
 
-            if( isNew && telemetry != null ) {
+            if( isNew ) {
                 state.taskId = taskId
                 state.taskName = taskName
                 state.bytes = measureArtifactBytes(artifact, plan.directoryScans, plan.ownedOutputs, seenFileKeys)
@@ -836,7 +836,7 @@ final class GcArtifactRegistry {
 
         final List<DeletionResult> deletions = new ArrayList<>(releasedInputDeletions)
         deletions.addAll(deleteReadyArtifacts(candidates))
-        if( telemetry != null && deletions.isEmpty() )
+        if( deletions.isEmpty() )
             telemetry.flush()
 
         final String keepReason
@@ -896,13 +896,55 @@ final class GcArtifactRegistry {
             if( entry.value != null && entry.value.is(process) )
                 candidates.add(entry.key)
         }
-        return finishDeletions(deleteReadyArtifacts(candidates))
+        final List<DeletionResult> deletions = new ArrayList<>(deleteReadyArtifacts(candidates))
+
+        final List<TaskProcessor> processCandidates = new ArrayList<>()
+        processCandidates.add(process)
+        processCandidates.addAll(graph.producersOf(process))
+        for( TaskProcessor candidate : processCandidates ) {
+            if( dependencyClosed.contains(candidate) || !terminatedProcesses.contains(candidate) )
+                continue
+            if( !terminatedProcesses.containsAll(graph.consumersOf(candidate)) )
+                continue
+            if( traceSink != null )
+                traceSink.accept('DEPENDENCY_CLOSED', candidate.name)
+            deletions.addAll(closeProcessDependency(candidate))
+        }
+
+        final Set<GcProcessGraph.OutputPort> portCandidates = new LinkedHashSet<>()
+        portCandidates.addAll(graph.outputPortsOf(process))
+        portCandidates.addAll(graph.inputPortsOf(process))
+        for( GcProcessGraph.OutputPort port : portCandidates ) {
+            if( outputPortsClosed.contains(port) || graph.isTerminal(port) )
+                continue
+            if( !terminatedProcesses.contains(port.producer) )
+                continue
+            if( !terminatedProcesses.containsAll(graph.consumersOf(port)) )
+                continue
+            deletions.addAll(closeOutputPort(port))
+        }
+
+        return finishDeletions(deletions)
     }
 
+    @PackageScope
     synchronized List<DeletionResult> onDependencyClosed(TaskProcessor process) {
+        return finishDeletions(closeProcessDependency(process))
+    }
+
+    @PackageScope
+    synchronized List<DeletionResult> onOutputClosed(GcProcessGraph.OutputPort port) {
+        return finishDeletions(closeOutputPort(port))
+    }
+
+    @PackageScope
+    synchronized boolean isOutputPortClosed(GcProcessGraph.OutputPort port) {
+        return port != null && outputPortsClosed.contains(port)
+    }
+
+    private List<DeletionResult> closeProcessDependency(TaskProcessor process) {
         if( process == null || !graph.contains(process) )
             return Collections.emptyList()
-
         if( !dependencyClosed.add(process) )
             return Collections.emptyList()
 
@@ -911,10 +953,10 @@ final class GcArtifactRegistry {
             if( state.processFallback && state.owner != null && state.owner.is(process) )
                 released.add(state.path)
         }
-        return finishDeletions(deleteReadyArtifacts(released))
+        return deleteReadyArtifacts(released)
     }
 
-    synchronized List<DeletionResult> onOutputClosed(GcProcessGraph.OutputPort port) {
+    private List<DeletionResult> closeOutputPort(GcProcessGraph.OutputPort port) {
         if( port == null )
             return Collections.emptyList()
         if( !outputPortsClosed.add(port) )
@@ -925,7 +967,7 @@ final class GcArtifactRegistry {
         final Set<Path> paths = artifactsByPort.get(port)
         if( paths == null || paths.isEmpty() )
             return Collections.emptyList()
-        return finishDeletions(deleteReadyArtifacts(new ArrayList<Path>(paths)))
+        return deleteReadyArtifacts(new ArrayList<Path>(paths))
     }
 
     private void extendArtifactDemand(Path rawSource, Collection<GcProcessGraph.OutputPort> ports) {
@@ -2324,7 +2366,7 @@ final class GcArtifactRegistry {
         String reason,
         Map<Path, DirectorySymlinkScan> directoryScans
     ) {
-        if( telemetry == null || paths == null || paths.isEmpty() )
+        if( paths == null || paths.isEmpty() )
             return
         final String processName = task?.processor?.name
         final String taskId = taskIdOf(task)
@@ -2383,7 +2425,7 @@ final class GcArtifactRegistry {
     }
 
     private List<DeletionResult> finishDeletions(List<DeletionResult> results) {
-        if( telemetry != null && results != null && !results.isEmpty() )
+        if( results != null && !results.isEmpty() )
             telemetry.onDeletions(results)
         return Collections.unmodifiableList(results)
     }

@@ -219,36 +219,67 @@ class GcArtifactRegistryTest extends Specification {
         when:
         def update = registry.onTaskComplete(task)
         registry.onProcessTerminated(producer)
-        registry.onProcessTerminated(fastConsumer)
-        def fastDeleted = registry.onOutputClosed(fastPort)
+        def fastDeleted = registry.onProcessTerminated(fastConsumer)
 
         then:
         update.tracked as Set == ([fastArtifact, slowArtifact] as Set)
         trace.any { it.startsWith("ARTIFACT_ROUTE\t${fastArtifact}\t${fastPort}\tDIRECT\t") && it.contains('\tFAST\tfalse') }
         trace.any { it.startsWith("ARTIFACT_ROUTE\t${slowArtifact}\t${slowPort}\tDIRECT\t") && it.contains('\tSLOW\tfalse') }
         trace.any { it.startsWith("OUTPUT_PORT_CLOSED\t${fastPort}\tDIRECT\tFAST\tfalse") }
+        registry.isOutputPortClosed(fastPort)
+        !registry.isOutputPortClosed(slowPort)
         fastDeleted*.path == [fastArtifact]
         !Files.exists(fastArtifact)
         Files.exists(slowArtifact)
 
         when:
-        registry.onProcessTerminated(slowConsumer)
-        def slowDeleted = registry.onOutputClosed(slowPort)
+        def slowDeleted = registry.onProcessTerminated(slowConsumer)
 
         then:
         trace.any { it.startsWith("OUTPUT_PORT_CLOSED\t${slowPort}\tDIRECT\tSLOW\tfalse") }
+        registry.isOutputPortClosed(slowPort)
         slowDeleted*.path == [slowArtifact]
         !Files.exists(slowArtifact)
+    }
+
+    def 'closes fan-out, producer-after-consumer, and terminal output ports only at their true closure boundary'() {
+        given:
+        def producer = process('SOURCE')
+        def fast = process('FAST')
+        def slow = process('SLOW')
+        def fanoutPort = new GcProcessGraph.OutputPort(producer, new Object())
+        def terminalPort = new GcProcessGraph.OutputPort(producer, new Object())
+        def graph = portGraph([(fanoutPort): [fast, slow], (terminalPort): []])
+        def registry = new GcArtifactRegistry(graph, null, GcMode.PROCESS)
+
+        when: 'consumers terminate before producer, and only one fan-out consumer finishes first'
+        registry.onProcessTerminated(fast)
+        then:
+        !registry.isOutputPortClosed(fanoutPort)
+
+        when: 'second fan-out consumer terminates before producer'
+        registry.onProcessTerminated(slow)
+        then:
+        !registry.isOutputPortClosed(fanoutPort)
+
+        when: 'producer terminates last'
+        registry.onProcessTerminated(producer)
+        then:
+        registry.isOutputPortClosed(fanoutPort)
+        !registry.isOutputPortClosed(terminalPort)
     }
 
     def 'typed output Paths reach their exact port only when the output value can be enumerated'() {
         given:
         def channel = new DataflowBroadcast()
+        def siblingChannel = new DataflowBroadcast()
         def output = Mock(ProcessOutput) { getOutChannel() >> channel }
         def producer = typedProcess('TYPED_SOURCE', [output])
         def consumer = process('TYPED_CONSUMER')
+        def siblingConsumer = process('SIBLING_CONSUMER')
         def port = new GcProcessGraph.OutputPort(producer, channel)
-        def registry = new GcArtifactRegistry(portGraph([(port): [consumer]]), null, GcMode.PROCESS)
+        def siblingPort = new GcProcessGraph.OutputPort(producer, siblingChannel)
+        def registry = new GcArtifactRegistry(portGraph([(port): [consumer], (siblingPort): [siblingConsumer]]), null, GcMode.PROCESS)
         def workDir = Files.createDirectories(tempDir.resolve("typed-${label}"))
         def artifact = Files.writeString(workDir.resolve('reads.txt'), 'reads')
         def task = successfulTask(producer, workDir, [artifact] as Set<Path>, [:], [(output): wrap(artifact)])
@@ -256,8 +287,7 @@ class GcArtifactRegistryTest extends Specification {
         when:
         registry.onTaskComplete(task)
         registry.onProcessTerminated(producer)
-        registry.onProcessTerminated(consumer)
-        def deleted = registry.onOutputClosed(port)
+        def deleted = registry.onProcessTerminated(consumer)
 
         then:
         (deleted*.path == [artifact]) == releasedAtPortClosure
