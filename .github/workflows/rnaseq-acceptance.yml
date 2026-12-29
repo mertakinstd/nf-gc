@@ -25,15 +25,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Cache pinned toolchain and nf-core asset checkout
+      - name: Cache pinned toolchain and nf-core checkout
         uses: actions/cache@v4
         with:
           path: |
             .tools
-            .nxf/assets
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: rnaseq-acceptance-${{ runner.os }}-nf${{ matrix.nextflow }}-${{ hashFiles('scripts/bootstrap-dev.sh', 'scripts/env.sh', 'gradlew', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle', 'build.gradle') }}-e7ca46272c8f9d5ceee3f71759f4ba551d3217a4
+          key: rnaseq-acceptance-${{ runner.os }}-nf${{ matrix.nextflow }}-${{ hashFiles('scripts/bootstrap-dev.sh', 'scripts/env.sh', 'scripts/ci/run-rnaseq-acceptance.sh', 'gradlew', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle', 'build.gradle') }}-e7ca46272c8f9d5ceee3f71759f4ba551d3217a4
           restore-keys: |
             rnaseq-acceptance-${{ runner.os }}-nf${{ matrix.nextflow }}-
 
