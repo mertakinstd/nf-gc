@@ -88,6 +88,16 @@ nextflow_sha256() {
     esac
 }
 
+temurin_sha256() {
+    case "$1/$2" in
+        linux/x64)     printf '%s\n' "e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370" ;;
+        linux/aarch64) printf '%s\n' "eba38e871b02d407897bfe017ea35352dfc1420ef6d2112425b0c67325ca509d" ;;
+        mac/x64)       printf '%s\n' "6b85c260eea574a995eacd0b3ee23c8042aa93b23a08e6478edafca0a0333d7f" ;;
+        mac/aarch64)   printf '%s\n' "021d629349ebc12a409faa517b837ec80ceee8f58a5ac85c788ecad07ca6881c" ;;
+        *) die "Unsupported Temurin JDK platform: $1/$2" ;;
+    esac
+}
+
 platform_tuple() {
     local os arch java_os java_arch
     os="$(uname -s)"
@@ -118,13 +128,12 @@ install_java() {
         return
     fi
 
-    local filename url checksum_url tmp archive checksum_file extracted java_bin extracted_home expected
+    local filename url tmp archive extracted java_bin extracted_home expected
+    expected="$(temurin_sha256 "$java_os" "$java_arch")"
     filename="OpenJDK21U-jdk_${java_arch}_${java_os}_hotspot_${JAVA_FILE_VERSION}.tar.gz"
     url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/$filename"
-    checksum_url="$url.sha256.txt"
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/nf-gc-java.XXXXXX")"
     archive="$tmp/$filename"
-    checksum_file="$archive.sha256.txt"
     extracted="$tmp/extracted"
     mkdir -p "$extracted"
 
@@ -132,9 +141,6 @@ install_java() {
 
     log "Downloading Temurin JDK $JAVA_VERSION ($java_os/$java_arch)"
     download "$url" "$archive"
-    download "$checksum_url" "$checksum_file"
-    expected="$(awk 'NF {print $1; exit}' "$checksum_file" | tr '[:upper:]' '[:lower:]')"
-    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "Invalid Temurin checksum metadata"
     verify_sha256 "$archive" "$expected"
 
     tar -xzf "$archive" -C "$extracted"

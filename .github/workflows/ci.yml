@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Bootstrap pinned toolchain
         run: ./scripts/bootstrap-dev.sh 26.04.0
@@ -37,7 +37,7 @@ jobs:
           echo "plugin-version=$plugin_version" >> "$GITHUB_OUTPUT"
 
       - name: Upload installed plugin
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nf-gc-plugin
           path: .nxf/plugins/nf-gc-${{ steps.build.outputs.plugin-version }}
@@ -56,13 +56,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Bootstrap pinned toolchain
         run: ./scripts/bootstrap-dev.sh ${{ matrix.nextflow }}
 
       - name: Download installed plugin
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: nf-gc-plugin
           path: .nxf/plugins/nf-gc-${{ needs.build.outputs.plugin-version }}
@@ -93,12 +93,10 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
-    env:
-      NPR_API_KEY: ${{ secrets.NPR_API_KEY }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Validate release tag
         shell: bash
@@ -117,6 +115,8 @@ jobs:
           echo "PLUGIN_VERSION=$plugin_version" >> "$GITHUB_ENV"
 
       - name: Verify Registry credential
+        env:
+          NPR_API_KEY: ${{ secrets.NPR_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -129,6 +129,8 @@ jobs:
         run: ./scripts/bootstrap-dev.sh 26.10.9
 
       - name: Publish plugin to Nextflow Registry
+        env:
+          NPR_API_KEY: ${{ secrets.NPR_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
