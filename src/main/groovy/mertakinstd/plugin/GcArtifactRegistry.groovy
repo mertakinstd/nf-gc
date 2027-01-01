@@ -15,6 +15,7 @@
  */
 package mertakinstd.plugin
 
+import java.nio.file.FileSystems
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -1388,7 +1389,7 @@ final class GcArtifactRegistry {
                     ? FileHelper.getPathMatcherFor('glob:' + pattern, sourceDir.getFileSystem())
                     : null
                 final boolean hasSaveAs = directive.getSaveAs() != null
-                final boolean publicationObservedInline = hasSaveAs && publishesInline(directive)
+                final boolean publicationObservedInline = hasSaveAs && publishesInline(directive, sourceDir)
 
                 for( Path artifact : artifacts ) {
                     final Path relative = sourceDir.relativize(artifact)
@@ -1435,9 +1436,18 @@ final class GcArtifactRegistry {
         return protection
     }
 
-    private static boolean publishesInline(PublishDir directive) {
+    private static boolean publishesInline(PublishDir directive, Path sourceDir) {
         final PublishDir.Mode mode = directive.getMode()
-        return mode == PublishDir.Mode.LINK || mode == PublishDir.Mode.SYMLINK || mode == PublishDir.Mode.RELLINK
+        if( mode != PublishDir.Mode.LINK && mode != PublishDir.Mode.SYMLINK && mode != PublishDir.Mode.RELLINK )
+            return false
+        final Path targetPath = directive.getPath()
+        if( targetPath == null || sourceDir == null )
+            return false
+        final String targetStr = targetPath.toString()
+        return sourceDir.getFileSystem() == targetPath.getFileSystem()
+            && targetPath.getFileSystem() == FileSystems.getDefault()
+            && targetStr != '/fusion/s3'
+            && !targetStr.startsWith('/fusion/s3/')
     }
 
     private void deferPublication(Path rawDeclaration, Path rawBacking) {

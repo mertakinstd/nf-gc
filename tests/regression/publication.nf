@@ -234,6 +234,23 @@ process SAVEAS_NONFATAL_PUBLISH {
     """
 }
 
+process NONDEFAULT_FS_PUBLISH {
+    publishDir path: { target_dir }, mode: params.publish_mode, saveAs: { name -> name }
+
+    input:
+    val target_dir
+
+    output:
+    path 'chunk_*.bin'
+
+    script:
+    """
+    for i in \$(seq -w 1 40); do
+        dd if=/dev/zero of=chunk_\${i}.bin bs=1048576 count=1 status=none
+    done
+    """
+}
+
 process CONSUME_ONE {
     input:
     path source
@@ -315,5 +332,14 @@ workflow {
     else if( params.scenario == 'saveas_nonfatal_retained' ) {
         SAVEAS_NONFATAL_PUBLISH()
         CONSUME_ONE(SAVEAS_NONFATAL_PUBLISH.out)
+    }
+    else if( params.scenario == 'nondefault_fs_publish' ) {
+        zipPath = file(params.publish_dir)
+        java.nio.file.Files.createDirectories(zipPath.parent)
+        zipFs = java.nio.file.FileSystems.newFileSystem(URI.create("jar:${zipPath.toUri()}"), [create: 'true'])
+        workflow.onComplete {
+            zipFs.close()
+        }
+        NONDEFAULT_FS_PUBLISH(zipFs.getPath('/'))
     }
 }
