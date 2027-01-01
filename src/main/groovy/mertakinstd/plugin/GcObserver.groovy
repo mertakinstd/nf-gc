@@ -106,7 +106,7 @@ class GcObserver implements TraceObserverV2 {
             this.processGraph = null
             this.artifactRegistry = null
             this.runtimeDemandTracker = null
-            log.warn "nf-gc initialization failed; GC disabled for this run: ${e.message}", e
+            GcTelemetry.SUMMARY_LOG.warn "nf-gc initialization failed; GC disabled for this run: ${e.message}", e
         }
     }
 

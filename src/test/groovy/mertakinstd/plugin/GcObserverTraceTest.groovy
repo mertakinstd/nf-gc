@@ -3,8 +3,13 @@ package mertakinstd.plugin
 import java.nio.file.Files
 import java.nio.file.Path
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import nextflow.Session
 import nextflow.processor.TaskProcessor
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -44,6 +49,11 @@ class GcObserverTraceTest extends Specification {
 
     def 'disables GC cleanly without throwing when onFlowBegin initialization fails'() {
         given:
+        def logger = (Logger) LoggerFactory.getLogger('nextflow.gc')
+        def appender = new ListAppender<ILoggingEvent>()
+        appender.start()
+        logger.addAppender(appender)
+
         def observer = new GcObserver(new GcConfig(GcMode.ARTIFACT))
         def session = Mock(Session) {
             getConfig() >> [:]
@@ -60,5 +70,12 @@ class GcObserverTraceTest extends Specification {
 
         then:
         noExceptionThrown()
+        def warnings = appender.list.findAll { it.level == Level.WARN }
+        warnings.size() == 1
+        warnings[0].formattedMessage.toLowerCase().contains('disabled')
+
+        cleanup:
+        logger.detachAppender(appender)
+        appender.stop()
     }
 }

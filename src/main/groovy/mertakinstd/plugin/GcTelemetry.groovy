@@ -51,7 +51,8 @@ final class GcTelemetry {
     /* Logger prefix 'nextflow.*' passes Nextflow's ConsoleLoggerFilter so the
      * end-of-run summary appears in both the terminal and .nextflow.log while
      * respecting -q and -ansi-log. */
-    private static final Logger SUMMARY_LOG = LoggerFactory.getLogger('nextflow.gc')
+    @PackageScope
+    static final Logger SUMMARY_LOG = LoggerFactory.getLogger('nextflow.gc')
 
     private static final DateTimeFormatter FALLBACK_TIMESTAMP =
         DateTimeFormatter.ofPattern('yyyy-MM-dd_HH-mm-ss').withZone(ZoneOffset.UTC)
