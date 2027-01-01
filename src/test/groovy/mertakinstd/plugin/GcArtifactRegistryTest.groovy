@@ -6,6 +6,7 @@ import java.util.function.BiConsumer
 
 import groovyx.gpars.dataflow.DataflowBroadcast
 import nextflow.Session
+import nextflow.processor.PublishDir
 import nextflow.processor.TaskConfig
 import nextflow.processor.TaskPath
 import nextflow.processor.TaskProcessor
@@ -1000,6 +1001,48 @@ class GcArtifactRegistryTest extends Specification {
         Files.exists(output, java.nio.file.LinkOption.NOFOLLOW_LINKS)
     }
 
+    def 'defers saveAs publication reconciliation for link-family publishDir targeting /fusion/s3/ path'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def session = Mock(Session) { isSuccess() >> true }
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): []]), session, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve("fusion-publish-${mode.name().toLowerCase()}-${targetDir.nameCount}"))
+        def artifact = Files.writeString(prodDir.resolve('result.txt'), 'payload')
+        def saveAsFn = { String name -> name }
+        def directive = Mock(PublishDir) {
+            isEnabled() >> true
+            getPattern() >> null
+            getSaveAs() >> { saveAsFn }
+            getMode() >> mode
+            getPath() >> targetDir
+            isFailOnError() >> true
+        }
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): artifact], publishDirs: [directive])
+
+        when:
+        def update = registry.onTaskComplete(prodTask)
+
+        then:
+        update.deletions.empty
+        Files.exists(artifact, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+        when:
+        def onFlowDone = registry.onFlowComplete()
+
+        then:
+        onFlowDone*.path == [artifact]
+        !Files.exists(artifact, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+        where:
+        [mode, targetDir] << [
+            [PublishDir.Mode.LINK, PublishDir.Mode.SYMLINK, PublishDir.Mode.RELLINK],
+            [Path.of('/fusion/s3/my-bucket/results'), Path.of('/fusion/s3')]
+        ].combinations()
+    }
+
     private FileOutParam fileOutParam(Object channel) {
         return Mock(FileOutParam) {
             getOutChannel() >> channel
@@ -1020,8 +1063,9 @@ class GcArtifactRegistryTest extends Specification {
     }
 
     private TaskRun legacyTask(Map opts=[:], TaskProcessor process, Path workDir) {
+        def publishDirs = (opts.publishDirs ?: Collections.emptyList()) as List<PublishDir>
         def taskConfig = Mock(TaskConfig) {
-            getPublishDir() >> Collections.emptyList()
+            getPublishDir() >> publishDirs
         }
         def fileOutputs = opts.outputs ?: Collections.emptyMap()
         def stagedInputs = opts.inputFiles ?: Collections.emptyMap()

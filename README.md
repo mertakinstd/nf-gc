@@ -83,7 +83,7 @@ From this single file you can reconstruct the full live disk footprint curve, pe
 
 For the lowest peak disk usage, prefer `publishDir mode: 'link'` when the work and results paths are on the same filesystem. Hard-link publication does not duplicate the payload and gives nf-gc synchronous publication evidence. `copy` and `copyNoFollow` create independent result payloads and Nextflow publishes them asynchronously, so unresolved `saveAs` decisions may keep candidate work artifacts alive until successful flow completion. `symlink` and `rellink` also avoid payload duplication, but the published entry remains dependent on its work-directory backing target.
 
-nf-gc never re-runs a user `saveAs` closure. It uses Nextflow's `FilePublishEvent` evidence instead. With normal fail-on-error publication, a successful flow completion can safely resolve deferred async candidates after the publication pool has drained; when publication failures are configured as non-fatal, absence of a publish event remains ambiguous and the source is kept.
+nf-gc never re-runs a user `saveAs` closure. It uses Nextflow's `FilePublishEvent` evidence instead. With normal fail-on-error publication, a successful flow completion can safely resolve deferred async candidates after the publication pool has drained; when publication failures are configured as non-fatal, absence of a publish event remains ambiguous and the source is kept. On Nextflow 26.10, a link-mode `publishDir` whose `saveAs` redirects a file to another filesystem or under `/fusion/s3/` is copied asynchronously and nf-gc may delete the source before the copy finishes; use `mode: 'copy'` there.
 
 ## Nextflow compatibility
 

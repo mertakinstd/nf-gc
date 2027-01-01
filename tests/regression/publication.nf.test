@@ -441,5 +441,28 @@ nextflow_pipeline {
         }
     }
 
+    test("defers link-mode saveAs publication targeting a non-default filesystem until async copy completes") {
+        when {
+            params {
+                scenario = 'nondefault_fs_publish'
+                publish_mode = 'link'
+                publish_dir = "$launchDir/nondefault-publish.zip"
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            assert !events.any { it.startsWith('ARTIFACT_DELETED\tNONDEFAULT_FS_PUBLISH\t') }
+            def zipPath = path("$launchDir/nondefault-publish.zip")
+            assert java.nio.file.Files.exists(zipPath)
+            java.nio.file.FileSystems.newFileSystem(zipPath, (ClassLoader) null).withCloseable { fs ->
+                def published = (1..40).collect { i ->
+                    def name = String.format('chunk_%02d.bin', i)
+                    fs.getPath("/${name}")
+                }
+                assert published.every { java.nio.file.Files.exists(it) && java.nio.file.Files.size(it) == 1048576L }
+            }
+        }
+    }
 
 }
