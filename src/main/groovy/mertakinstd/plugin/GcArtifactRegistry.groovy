@@ -195,6 +195,7 @@ final class GcArtifactRegistry {
     @CompileStatic
     private static final class ArtifactState {
         final Path path
+        Path workDir
         TaskProcessor owner
         boolean producerComplete
         boolean workflowOutput
@@ -418,7 +419,7 @@ final class GcArtifactRegistry {
             return new Update(Collections.<Path>emptyList(), Collections.<Path>emptyList(), released, KEEP_WORKFLOW_OUTPUT)
         }
 
-        return applyTaskPlan(task, stagedInputs, plan)
+        return applyTaskPlan(task, workDir, stagedInputs, plan)
     }
 
     /** Release reservations held by a cached consumer task. */
@@ -676,7 +677,7 @@ final class GcArtifactRegistry {
         }
     }
 
-    private Update applyTaskPlan(TaskRun task, Map<Path,Path> stagedInputs, TaskOutputPlan plan) {
+    private Update applyTaskPlan(TaskRun task, Path workDir, Map<Path,Path> stagedInputs, TaskOutputPlan plan) {
         final TaskProcessor process = task.processor
         final List<Path> newlyHeld = new ArrayList<>()
         boolean unknownPassThrough = false
@@ -763,6 +764,7 @@ final class GcArtifactRegistry {
             final boolean isNew = (state.owner == null)
             if( isNew ) {
                 state.owner = process
+                state.workDir = workDir
                 newlyTracked.add(artifact)
             }
             state.producerComplete = true
@@ -2330,6 +2332,11 @@ final class GcArtifactRegistry {
                 return deletionResult(state, DeleteStatus.MISSING)
             if( !Files.exists(path, LinkOption.NOFOLLOW_LINKS) )
                 return deletionResult(state, DeleteStatus.FAILED, 0L, "Could not verify existence of ${path}")
+
+            /* Invalidate Nextflow's -resume cache marker before removing any
+             * task output so a later -resume recomputes the task instead of
+             * reusing missing optional, partial-glob, or half-deleted outputs. */
+            Files.deleteIfExists(state.workDir.resolve(TaskRun.CMD_EXIT))
 
             Files.walkFileTree(path, new SimpleFileVisitor<Path>() {
                 @Override

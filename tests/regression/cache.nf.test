@@ -42,4 +42,107 @@ nextflow_pipeline {
             assert !java.nio.file.Files.exists(path(events[deleted].split('\t', 3)[2]), java.nio.file.LinkOption.NOFOLLOW_LINKS)
         }
     }
+
+    test("recomputes tasks whose optional, partial-glob, or partially deleted directory outputs were reclaimed before -resume") {
+        when {
+            params {
+                scenario = 'resume_reclaimed_outputs'
+                publish_dir = "$launchDir/run1-results"
+                consumer_tag = 'run1'
+            }
+        }
+        then {
+            def dirWorkDirs = [] as Set<java.nio.file.Path>
+            def collectDirWorkDirs = { List<String> lines ->
+                lines.each { line ->
+                    def f = line.split('\t', 5)
+                    if( f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'RESUME_PARTIAL_DIR_PRODUCER' ) {
+                        dirWorkDirs << java.nio.file.Path.of(f[4])
+                    }
+                }
+            }
+            def eventsFile = path("$launchDir/nf-gc-events.tsv")
+
+            try {
+                if( java.nio.file.Files.exists(eventsFile) ) {
+                    collectDirWorkDirs(eventsFile.readLines())
+                }
+                assert workflow.success
+                def run1Events = eventsFile.readLines()
+                def gcMode = run1Events.find { it.startsWith('GC_MODE\t') }?.split('\t', 2)?.getAt(1)
+                assert run1Events.any { it.startsWith('ARTIFACT_DELETED\tRESUME_OPTIONAL_PRODUCER\t') && it.endsWith('/opt.txt') }
+                assert run1Events.any { it.startsWith('ARTIFACT_DELETED\tRESUME_GLOB_PRODUCER\t') && it.endsWith('/drop.part') }
+                assert run1Events.any { it.startsWith('ARTIFACT_DELETE_FAILED\tRESUME_PARTIAL_DIR_PRODUCER\t') && it.split('\t', 4)[2].endsWith('/d') }
+                assert !run1Events.any { it.startsWith('ARTIFACT_DELETED\tRESUME_EXEC_CONTROL\t') }
+                assert dirWorkDirs.size() == 1
+                def run1DirWork = dirWorkDirs.iterator().next()
+                assert java.nio.file.Files.exists(run1DirWork.resolve('d'), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                assert !java.nio.file.Files.exists(run1DirWork.resolve('d/sub/data.txt'), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ['RESUME_OPTIONAL_PRODUCER', 'RESUME_GLOB_PRODUCER', 'RESUME_PARTIAL_DIR_PRODUCER'].each { procName ->
+                    def completed = run1Events.find { line ->
+                        def f = line.split('\t', 5)
+                        f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == procName
+                    }
+                    assert completed != null
+                    def wd = java.nio.file.Path.of(completed.split('\t', 5)[4])
+                    assert java.nio.file.Files.notExists(wd.resolve('.exitcode'), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                }
+                assert path("$launchDir/run1-results/opt.result").text == 'run1:opt-payload\n'
+                assert path("$launchDir/run1-results/glob.result").text == 'run1\ndrop.part=drop-payload\nkeep.part=keep-payload\n'
+                assert path("$launchDir/run1-results/dir.result").text == 'run1:dir-payload\n'
+
+                def cmd = [
+                    'nextflow', 'run',
+                    new File("${projectDir}/tests/regression/cache.nf").absolutePath,
+                    '-c', new File("${projectDir}/tests/nextflow.config").absolutePath,
+                    '-w', workDir.toString(),
+                    '-resume',
+                    '--scenario', 'resume_reclaimed_outputs',
+                    '--publish_dir', "${launchDir}/run2-results",
+                    '--consumer_tag', 'run2'
+                ]
+                if( gcMode == 'process' ) {
+                    cmd.addAll(['-profile', 'process'])
+                }
+                def pb = new ProcessBuilder(cmd.collect { it.toString() })
+                pb.directory(new File(launchDir.toString()))
+                pb.redirectErrorStream(true)
+                def proc = pb.start()
+                def run2Output = proc.inputStream.text
+                def run2Exit = proc.waitFor()
+
+                def run2Events = []
+                if( java.nio.file.Files.exists(eventsFile) ) {
+                    run2Events = eventsFile.readLines()
+                    collectDirWorkDirs(run2Events)
+                }
+
+                assert run2Exit == 0 : "Run 2 (-resume) failed with exit ${run2Exit}:\n${run2Output}"
+                assert run2Events.any { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_CACHED' && f[2] == 'RESUME_EXEC_CONTROL'
+                } : "Expected RESUME_EXEC_CONTROL to resume from cache in run 2:\n${run2Events.join('\n')}"
+                ['RESUME_OPTIONAL_PRODUCER', 'RESUME_GLOB_PRODUCER', 'RESUME_PARTIAL_DIR_PRODUCER'].each { procName ->
+                    assert run2Events.any { line ->
+                        def f = line.split('\t', 5)
+                        f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == procName
+                    } : "Expected ${procName} to recompute in run 2:\n${run2Events.join('\n')}"
+                }
+                assert path("$launchDir/run2-results/opt.result").exists() : "Missing opt.result after -resume:\n${run2Output}"
+                assert path("$launchDir/run2-results/opt.result").text == 'run2:opt-payload\n'
+                assert path("$launchDir/run2-results/glob.result").exists() : "Missing glob.result after -resume:\n${run2Output}"
+                assert path("$launchDir/run2-results/glob.result").text == 'run2\ndrop.part=drop-payload\nkeep.part=keep-payload\n'
+                assert path("$launchDir/run2-results/dir.result").exists() : "Missing dir.result after -resume:\n${run2Output}"
+                assert path("$launchDir/run2-results/dir.result").text == 'run2:dir-payload\n'
+            }
+            finally {
+                dirWorkDirs.each { wd ->
+                    def d = wd.resolve('d')
+                    if( java.nio.file.Files.exists(d, java.nio.file.LinkOption.NOFOLLOW_LINKS) ) {
+                        d.toFile().setWritable(true, true)
+                    }
+                }
+            }
+        }
+    }
 }

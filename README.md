@@ -100,7 +100,7 @@ nf-gc is intentionally conservative at boundaries it cannot prove. In particular
 - `topic:` demand is not mistaken for a terminal DAG leaf;
 - ancestor/descendant outputs, directory-contained symlinks, and filesystem aliases that are not independent deletion units are retained conservatively;
 - deletion never follows symbolic links;
-- reclaimed work artifacts are not guaranteed to remain available to a later `-resume` run.
+- before reclaiming an output, nf-gc removes that task's `.exitcode` marker so a later `-resume` recomputes the task instead of reusing incomplete outputs.
 
 Ownership or retention uncertainty means KEEP. Liveness uncertainty means WAIT at a coarser safe boundary.
 
