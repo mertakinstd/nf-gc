@@ -978,6 +978,28 @@ class GcArtifactRegistryTest extends Specification {
         !Files.exists(outDir)
     }
 
+    def 'keeps task output when .exitcode cannot be removed before deletion'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): []]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('exitcode-blocked-prod'))
+        def exitDir = Files.createDirectories(prodDir.resolve(TaskRun.CMD_EXIT))
+        Files.writeString(exitDir.resolve('blocker.txt'), 'blocks deleteIfExists')
+        def output = Files.writeString(prodDir.resolve('out.txt'), 'payload')
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): output])
+
+        when:
+        def update = registry.onTaskComplete(prodTask)
+
+        then:
+        update.deletions.size() == 1
+        update.deletions[0].status == GcArtifactRegistry.DeleteStatus.FAILED
+        Files.exists(output, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+
     private FileOutParam fileOutParam(Object channel) {
         return Mock(FileOutParam) {
             getOutChannel() >> channel
