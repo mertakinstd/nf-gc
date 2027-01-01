@@ -1406,15 +1406,14 @@ final class GcArtifactRegistry {
                         continue
                     }
 
-                    if( !publicationObservedInline ) {
-                        /* Without failOnError, a publish failure can leave no
-                         * FilePublishEvent while the workflow still succeeds.
-                         * In that configuration absence of an event is not exact
-                         * negative evidence, so keep the artifact conservatively. */
-                        if( directive.isFailOnError() )
-                            protection.deferred.add(artifact)
-                        else
-                            protection.retained.add(artifact)
+                    if( !directive.isFailOnError() ) {
+                        /* With nonfatal publication, a missing FilePublishEvent
+                         * can mean either rejection or failure. Preserve the
+                         * source for both inline and asynchronous modes. */
+                        protection.retained.add(artifact)
+                    }
+                    else if( !publicationObservedInline ) {
+                        protection.deferred.add(artifact)
                     }
                 }
             }

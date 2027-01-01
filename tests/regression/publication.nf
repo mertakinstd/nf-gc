@@ -251,6 +251,18 @@ process NONDEFAULT_FS_PUBLISH {
     """
 }
 
+process SAVEAS_NONFATAL_LINK_PUBLISH {
+    publishDir params.publish_dir, mode: 'link', saveAs: { 'blocker/kept.txt' }, failOnError: false
+
+    output:
+    path 'kept.txt'
+
+    script:
+    """
+    echo nonfatal-link-keep > kept.txt
+    """
+}
+
 process CONSUME_ONE {
     input:
     path source
@@ -341,5 +353,12 @@ workflow {
             zipFs.close()
         }
         NONDEFAULT_FS_PUBLISH(zipFs.getPath('/'))
+    }
+    else if( params.scenario == 'saveas_nonfatal_link_retained' ) {
+        publishDirPath = file(params.publish_dir)
+        java.nio.file.Files.createDirectories(publishDirPath)
+        java.nio.file.Files.writeString(publishDirPath.resolve('blocker'), 'not-a-dir\n')
+        SAVEAS_NONFATAL_LINK_PUBLISH()
+        CONSUME_ONE(SAVEAS_NONFATAL_LINK_PUBLISH.out)
     }
 }
