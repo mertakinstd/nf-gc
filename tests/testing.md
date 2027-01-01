@@ -133,7 +133,7 @@ integration regressions rather than the normal liveness policy. This includes:
 - external ownership and staging modes, including declared descendants of staged directories, ancestor-directory holds (`.parent`) with plain holds, exact whole-dir re-export, and descendant re-export, two-hop symlinked local directories enclosing staged inputs, dangling local symlinks inside directory outputs, and legacy V1 `val(file("${task.workDir}/..."))` output and staged-input provenance;
 - symlink and directory deletion safety, including task-created symlink ancestors, aliases between declared output trees (including symlink-ancestor paths backing sibling declared directories and sibling outputs aliased through symlinked local directories), and retained symlink outputs backed by upstream owned artifacts;
 - glob, tuple, optional, and undeclared side-file ownership;
-- concrete `publishDir` modes, `saveAs` (including non-default filesystem / Zip-FS async copy deferral), and `storeDir`;
+- concrete `publishDir` modes, `saveAs` (including inline `link`-mode `failOnError: false` retention and non-default filesystem / Zip-FS async copy deferral), and `storeDir`;
 - scoped module aliases and zero-task graphs;
 - retained exact pass-through outputs whose physical storage is still owned by an upstream task;
 - per-run public GC trace TSV (`nfGc.trace`, optional `nfGc.trace_dir`, `nf-gc-trace-<runName>.tsv`), end-of-run `nextflow.gc` peak-disk summary logging, and physical byte accounting across >4096-entry directories, overlapping outputs, and staggered hardlinked siblings (`tests/regression/trace.nf.test`).
@@ -224,10 +224,11 @@ A candidate that has not yet emitted `FILE_PUBLISH` remains held during the run.
 On successful `FLOW_COMPLETE`, Nextflow has already drained the publication pool.
 When that directive also has `failOnError` enabled, absence of `FILE_PUBLISH` is
 exact negative evidence and the hold may be released safely. With publish failures
-configured as non-fatal, absence of the event remains ambiguous and is retained.
-Nextflow falls back to asynchronous copying for link-family publication across
-filesystems, on non-default filesystems, and for destinations under `/fusion/s3/`.
-nf-gc defers these candidates.
+configured as non-fatal (`failOnError: false`), absence of the event remains
+ambiguous and is retained across both async and inline (`link`/`symlink`/`rellink`)
+modes. Nextflow falls back to asynchronous copying for link-family publication
+across filesystems, on non-default filesystems, and for destinations under
+`/fusion/s3/`. nf-gc defers these candidates.
 Disabled publish directives are exact non-publication and do not create a retention
 hold.
 

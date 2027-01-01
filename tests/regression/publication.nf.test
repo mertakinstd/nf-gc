@@ -420,24 +420,45 @@ nextflow_pipeline {
         }
     }
 
-    test("retains an async saveAs candidate when publishDir failOnError is false") {
-        when {
-            params {
-                scenario = 'saveas_nonfatal_retained'
-                publish_dir = "$launchDir/nonfatal-saveas"
+    [
+        [
+            scenario: 'saveas_nonfatal_retained',
+            processName: 'SAVEAS_NONFATAL_PUBLISH',
+            publishDirName: 'nonfatal-saveas',
+            blockedTarget: null,
+            title: 'retains an async saveAs candidate when publishDir failOnError is false',
+        ],
+        [
+            scenario: 'saveas_nonfatal_link_retained',
+            processName: 'SAVEAS_NONFATAL_LINK_PUBLISH',
+            publishDirName: 'nonfatal-link-saveas',
+            blockedTarget: 'blocker/kept.txt',
+            title: 'retains an inline link saveAs candidate when publishDir failOnError is false',
+        ],
+    ].each { spec ->
+        test(spec.title) {
+            when {
+                params {
+                    scenario = spec.scenario
+                    publish_dir = "$launchDir/${spec.publishDirName}"
+                }
             }
-        }
-        then {
-            assert workflow.success
-            def events = path("$launchDir/nf-gc-events.tsv").readLines()
-            assert !events.any { it.startsWith('ARTIFACT_DELETED\tSAVEAS_NONFATAL_PUBLISH\t') }
-            def sourceComplete = events.find { line ->
-                def f = line.split('\t', 5)
-                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SAVEAS_NONFATAL_PUBLISH'
+            then {
+                assert workflow.success
+                def events = path("$launchDir/nf-gc-events.tsv").readLines()
+                assert !events.any { it.startsWith('FILE_PUBLISH\t') && it.endsWith('/kept.txt') }
+                if( spec.blockedTarget ) {
+                    assert !java.nio.file.Files.exists(path("$launchDir/${spec.publishDirName}/${spec.blockedTarget}"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                }
+                assert !events.any { it.startsWith("ARTIFACT_DELETED\t${spec.processName}\t") }
+                def sourceComplete = events.find { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == spec.processName
+                }
+                assert sourceComplete != null
+                def kept = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('kept.txt')
+                assert java.nio.file.Files.exists(kept, java.nio.file.LinkOption.NOFOLLOW_LINKS)
             }
-            assert sourceComplete != null
-            def kept = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('kept.txt')
-            assert java.nio.file.Files.exists(kept, java.nio.file.LinkOption.NOFOLLOW_LINKS)
         }
     }
 
