@@ -49,8 +49,8 @@ final class GcTelemetry {
         'timestamp\tevent\tprocess\ttask_id\ttask_name\tphase\troute\tbytes\tlive_tracked_bytes\tlive_owned_bytes\tcumulative_owned_bytes\tlifetime_ms\treason\tpath'
 
     /* Logger prefix 'nextflow.*' passes Nextflow's ConsoleLoggerFilter so the
-     * end-of-run summary appears in both the terminal and .nextflow.log while
-     * respecting -q and -ansi-log. */
+     * end-of-run summary and GC-disabled initialization warnings appear in both
+     * the terminal and .nextflow.log while respecting -q and -ansi-log. */
     @PackageScope
     static final Logger SUMMARY_LOG = LoggerFactory.getLogger('nextflow.gc')
 

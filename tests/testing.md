@@ -130,8 +130,8 @@ Paths.
 integration regressions rather than the normal liveness policy. This includes:
 
 - failed, aborted, retried, cached, missing, and deletion-failure tasks;
-- external ownership and staging modes, including declared descendants of staged directories;
-- symlink and directory deletion safety, including task-created symlink ancestors, aliases between declared output trees, and retained symlink outputs backed by upstream owned artifacts;
+- external ownership and staging modes, including declared descendants of staged directories, ancestor-directory holds (`.parent`) with plain holds, exact whole-dir re-export, and descendant re-export, two-hop symlinked local directories enclosing staged inputs, dangling local symlinks inside directory outputs, and legacy V1 `val(file("${task.workDir}/..."))` output and staged-input provenance;
+- symlink and directory deletion safety, including task-created symlink ancestors, aliases between declared output trees (including symlink-ancestor paths backing sibling declared directories and sibling outputs aliased through symlinked local directories), and retained symlink outputs backed by upstream owned artifacts;
 - glob, tuple, optional, and undeclared side-file ownership;
 - concrete `publishDir` modes, `saveAs`, and `storeDir`;
 - scoped module aliases and zero-task graphs;

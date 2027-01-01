@@ -128,6 +128,45 @@ process SYMLINK_ALIAS_PUBLISH_TREE {
     """
 }
 
+process SYMLINK_ANCESTOR_PUBLISH_TREE {
+    publishDir params.publish_dir, mode: 'symlink', pattern: 'latest/*'
+
+    output:
+    path 'realdir', emit: realdir
+    path 'latest/x.txt', emit: aliased
+    path 'independent.txt', emit: independent
+
+    script:
+    """
+    mkdir realdir
+    echo payload > realdir/x.txt
+    ln -s realdir latest
+    echo indep > independent.txt
+    """
+}
+
+process SYMLINKED_LOCAL_DIR_SIBLING_ALIAS {
+    publishDir params.publish_dir, mode: 'symlink', pattern: 'final'
+
+    output:
+    path 'final', emit: link
+    path 'sibling.txt', emit: sibling
+    path 'bridge', emit: bridge
+    path 'independent.txt', emit: independent
+
+    script:
+    """
+    mkdir run_dir bridge
+    echo sib > sibling.txt
+    echo chain > payload.txt
+    ln -s ../sibling.txt run_dir/alias.txt
+    ln -s ../payload.txt bridge/chain.txt
+    ln -s ../bridge/chain.txt run_dir/chain.txt
+    ln -s run_dir final
+    echo indep > independent.txt
+    """
+}
+
 
 process SYMLINK_BACKING_SOURCE {
     output:
@@ -252,6 +291,14 @@ workflow {
     else if( params.scenario == 'symlink_alias_publish_tree' ) {
         SYMLINK_ALIAS_PUBLISH_TREE()
         CONSUME_ONE(SYMLINK_ALIAS_PUBLISH_TREE.out.independent)
+    }
+    else if( params.scenario == 'symlink_ancestor_publish_tree' ) {
+        SYMLINK_ANCESTOR_PUBLISH_TREE()
+        CONSUME_ONE(SYMLINK_ANCESTOR_PUBLISH_TREE.out.independent)
+    }
+    else if( params.scenario == 'symlinked_local_dir_sibling_alias' ) {
+        SYMLINKED_LOCAL_DIR_SIBLING_ALIAS()
+        CONSUME_ONE(SYMLINKED_LOCAL_DIR_SIBLING_ALIAS.out.independent)
     }
     else if( params.scenario == 'symlink_backing_publish' ) {
         SYMLINK_BACKING_SOURCE()

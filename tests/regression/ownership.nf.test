@@ -427,10 +427,207 @@ nextflow_pipeline {
         }
     }
 
-    test("retains an upstream artifact staged inside a declared directory output") {
+    [
+        [
+            scenario: 'directory_enclosing_staged_input',
+            stageProcess: 'ENCLOSING_DIR_STAGE',
+            title: 'retains an upstream artifact staged inside a declared directory output',
+        ],
+        [
+            scenario: 'symlinked_local_dir_staged_input',
+            stageProcess: 'SYMLINKED_LOCAL_DIR_STAGE',
+            title: 'retains an upstream artifact staged inside a local directory exposed through a symlink output',
+        ],
+    ].each { spec ->
+        test(spec.title) {
+            when {
+                params {
+                    scenario = spec.scenario
+                }
+            }
+            then {
+                assert workflow.success
+                assert workflow.trace.failed().size() == 0
+                def events = path("$launchDir/nf-gc-events.tsv").readLines()
+                def sourceComplete = events.find { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'GENERATED_SOURCE'
+                }
+                assert sourceComplete != null
+                def source = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source.txt')
+                assert java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                assert !events.any { it == "ARTIFACT_DELETED\tGENERATED_SOURCE\t${source}" }
+
+                def readLateComplete = events.findIndexOf { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE_BUNDLE'
+                }
+                def bundleDeleted = events.findIndexOf { it.startsWith("ARTIFACT_DELETED\t${spec.stageProcess}\t") }
+                assert readLateComplete >= 0
+                assert bundleDeleted > readLateComplete
+            }
+        }
+    }
+
+    test("retains a child artifact while a downstream consumer holds its parent directory and re-exports it") {
         when {
             params {
-                scenario = 'directory_enclosing_staged_input'
+                scenario = 'parent_dir_hold_reexport'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'CHILD_IN_DIR_SOURCE'
+            }
+            assert sourceComplete != null
+            def producerWorkDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4])
+            def child = producerWorkDir.resolve('d/x.txt')
+            def sibling = producerWorkDir.resolve('other.txt')
+
+            assert java.nio.file.Files.exists(child, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert !events.any { it == "ARTIFACT_DELETED\tCHILD_IN_DIR_SOURCE\t${child}" }
+            assert events.any { it == "ARTIFACT_DELETED\tCHILD_IN_DIR_SOURCE\t${sibling}" }
+            assert !java.nio.file.Files.exists(sibling, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    test("preserves workDir files emitted through legacy val outputs until downstream consumers complete") {
+        when {
+            params {
+                scenario = 'legacy_val_work_file_output'
+            }
+        }
+        then {
+            assert workflow.success
+            assert workflow.trace.failed().size() == 0
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'LEGACY_VAL_WORK_FILE_SOURCE'
+            }
+            assert sourceComplete != null
+            def producerWorkDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4])
+            def pathFile = producerWorkDir.resolve('d_path.txt')
+            def valFile = producerWorkDir.resolve('d_val.txt')
+
+            def readLateComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE'
+            }
+            def opaqueComplete = events.findIndexOf { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'OPAQUE_ALIAS_CONSUMER'
+            }
+            def pathDeleted = events.findIndexOf { it == "ARTIFACT_DELETED\tLEGACY_VAL_WORK_FILE_SOURCE\t${pathFile}" }
+            def valDeleted = events.findIndexOf { it == "ARTIFACT_DELETED\tLEGACY_VAL_WORK_FILE_SOURCE\t${valFile}" }
+
+            assert readLateComplete >= 0
+            assert opaqueComplete >= 0
+            assert pathDeleted > readLateComplete
+            assert valDeleted > opaqueComplete
+            assert !java.nio.file.Files.exists(pathFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert !java.nio.file.Files.exists(valFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    [
+        [
+            scenario: 'parent_dir_exact_reexport',
+            title: 'reclaims a child artifact after exact whole-dir re-export completes',
+        ],
+        [
+            scenario: 'parent_dir_hold_plain',
+            title: 'reclaims a child artifact after a plain parent-directory consumer completes',
+        ],
+    ].each { spec ->
+        test(spec.title) {
+            when {
+                params {
+                    scenario = spec.scenario
+                }
+            }
+            then {
+                assert workflow.success
+                assert workflow.trace.failed().size() == 0
+                def events = path("$launchDir/nf-gc-events.tsv").readLines()
+                def sourceComplete = events.find { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'CHILD_IN_DIR_SOURCE'
+                }
+                assert sourceComplete != null
+                def producerWorkDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4])
+                def child = producerWorkDir.resolve('d/x.txt')
+                def sibling = producerWorkDir.resolve('other.txt')
+
+                def consumerComplete = events.findIndexOf { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SLOW_PARENT_DIR_READER'
+                }
+                def childDeleted = events.findIndexOf { it == "ARTIFACT_DELETED\tCHILD_IN_DIR_SOURCE\t${child}" }
+                assert consumerComplete >= 0
+                assert childDeleted > consumerComplete
+                assert !java.nio.file.Files.exists(child, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                assert events.any { it == "ARTIFACT_DELETED\tCHILD_IN_DIR_SOURCE\t${sibling}" }
+                assert !java.nio.file.Files.exists(sibling, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            }
+        }
+    }
+
+    [
+        [
+            scenario: 'legacy_val_staged_input',
+            expectDeleted: true,
+            title: 'preserves an upstream artifact re-emitted via legacy val workDir staged-input path',
+        ],
+        [
+            scenario: 'legacy_val_staged_input_alias',
+            expectDeleted: false,
+            title: 'preserves an upstream artifact re-emitted via legacy val workDir symlink alias',
+        ],
+    ].each { spec ->
+        test(spec.title) {
+            when {
+                params {
+                    scenario = spec.scenario
+                }
+            }
+            then {
+                assert workflow.success
+                assert workflow.trace.failed().size() == 0
+                def events = path("$launchDir/nf-gc-events.tsv").readLines()
+                def sourceComplete = events.find { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'GENERATED_SOURCE'
+                }
+                assert sourceComplete != null
+                def source = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source.txt')
+
+                def readLateComplete = events.findIndexOf { line ->
+                    def f = line.split('\t', 5)
+                    f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE'
+                }
+                assert readLateComplete >= 0
+                def deleted = events.findIndexOf { it == "ARTIFACT_DELETED\tGENERATED_SOURCE\t${source}" }
+                if( spec.expectDeleted ) {
+                    assert deleted > readLateComplete
+                    assert !java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                }
+                else {
+                    assert deleted == -1
+                    assert java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                }
+            }
+        }
+    }
+
+    test("reclaims an upstream input when a directory output contains a dangling local symlink") {
+        when {
+            params {
+                scenario = 'directory_dangling_local_symlink'
             }
         }
         then {
@@ -443,16 +640,9 @@ nextflow_pipeline {
             }
             assert sourceComplete != null
             def source = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4]).resolve('source.txt')
-            assert java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-            assert !events.any { it == "ARTIFACT_DELETED\tGENERATED_SOURCE\t${source}" }
 
-            def readLateComplete = events.findIndexOf { line ->
-                def f = line.split('\t', 5)
-                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'READ_LATE_BUNDLE'
-            }
-            def bundleDeleted = events.findIndexOf { it.startsWith('ARTIFACT_DELETED\tENCLOSING_DIR_STAGE\t') }
-            assert readLateComplete >= 0
-            assert bundleDeleted > readLateComplete
+            assert events.any { it == "ARTIFACT_DELETED\tGENERATED_SOURCE\t${source}" }
+            assert !java.nio.file.Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
         }
     }
 

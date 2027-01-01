@@ -511,7 +511,7 @@ final class GcArtifactRegistry {
         final TaskOutputPlan plan = new TaskOutputPlan()
         final Set<Path> outputs = outputPaths(task)
         final Set<Path> realizedOutputs = realizedOutputPaths(outputs, workDir)
-        final Map<Path, DirectorySymlinkScan> directoryScans = scanRealDirectoryOutputs(realizedOutputs)
+        final Map<Path, DirectorySymlinkScan> directoryScans = scanRealDirectoryOutputs(realizedOutputs, workDir)
         plan.directoryScans = directoryScans
         plan.nonIndependentOutputs.addAll(nonIndependentOutputPaths(realizedOutputs, workDir, directoryScans))
         plan.filesystemFallback = !plan.nonIndependentOutputs.isEmpty()
@@ -654,16 +654,21 @@ final class GcArtifactRegistry {
                 plan.exactPassThrough.put(emitted, emitted)
                 continue
             }
+            boolean exactStaged = false
             for( Map.Entry<Path,Path> staged : stagedInputs.entrySet() ) {
-                if( emitted.equals(staged.key) )
+                if( emitted.equals(staged.key) ) {
                     plan.exactPassThrough.put(emitted, staged.value)
-                else if( pathTreesOverlap(emitted, staged.key) ) {
+                    exactStaged = true
+                }
+                else if( physicalTreesOverlap(emitted, staged.key) ) {
                     retainArtifactConservatively(staged.value)
                     plan.filesystemFallback = true
                 }
             }
+            if( exactStaged )
+                continue
             for( Path source : inputSources ) {
-                if( pathTreesOverlap(emitted, source) ) {
+                if( physicalTreesOverlap(emitted, source) ) {
                     retainArtifactConservatively(source)
                     plan.filesystemFallback = true
                 }
@@ -1528,7 +1533,8 @@ final class GcArtifactRegistry {
             }
         }
 
-        if( inputSources != null && !inputSources.isEmpty() && !valuePortsByParam.isEmpty() ) {
+        if( !valuePortsByParam.isEmpty() ) {
+            final Set<Path> realizedFileOutputs = new LinkedHashSet<>(result.keySet())
             final Map<OutParam,Object> allOutputs = task.getOutputs()
             for( Map.Entry<OutParam,Object> entry : (allOutputs ?: Collections.<OutParam,Object>emptyMap()).entrySet() ) {
                 final GcProcessGraph.OutputPort port = valuePortsByParam.get(entry.key)
@@ -1539,8 +1545,13 @@ final class GcArtifactRegistry {
                 final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object,Boolean>())
                 appendInputPaths(entry.value, values, seen)
                 for( Path candidate : values ) {
-                    if( matchesAnyInputTree(candidate, inputSources) )
+                    final boolean inWorkDir = workDir != null && candidate.startsWith(workDir)
+                    if( inWorkDir || matchesAnyInputTree(candidate, inputSources) )
                         portsFor(result, candidate).add(port)
+                    for( Path owned : realizedFileOutputs ) {
+                        if( physicalTreesOverlap(candidate, owned) )
+                            portsFor(result, owned).add(port)
+                    }
                 }
             }
         }
@@ -1699,7 +1710,7 @@ final class GcArtifactRegistry {
         }
 
         for( Path link : values ) {
-            if( !Files.isSymbolicLink(link) )
+            if( !Files.isSymbolicLink(link) && !hasSymlinkAncestor(link, workDir) )
                 continue
 
             final Path target = symbolicLinkTarget(link)
@@ -1801,19 +1812,75 @@ final class GcArtifactRegistry {
         return retained
     }
 
-    private static Map<Path, DirectorySymlinkScan> scanRealDirectoryOutputs(Collection<Path> paths) {
+    private static Map<Path, DirectorySymlinkScan> scanRealDirectoryOutputs(Collection<Path> paths, Path workDir) {
         if( paths == null || paths.isEmpty() )
             return Collections.emptyMap()
 
         Map<Path, DirectorySymlinkScan> result = null
         for( Path path : paths ) {
-            if( path == null || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) )
+            if( path == null )
                 continue
+            DirectorySymlinkScan scan = null
+            if( Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) ) {
+                scan = followLocalDirectories(scanDirectorySymlinks(path), workDir)
+            }
+            else if( Files.isSymbolicLink(path) ) {
+                final Path target = symbolicLinkTarget(path)
+                final Set<Path> targets = target != null
+                    ? new LinkedHashSet<Path>(Collections.singletonList(target))
+                    : Collections.<Path>emptySet()
+                final DirectorySymlinkScan initial = new DirectorySymlinkScan(
+                    targets,
+                    target == null,
+                    Collections.<Object, Long>emptyMap(),
+                    0L
+                )
+                scan = followLocalDirectories(initial, workDir)
+            }
+            else {
+                continue
+            }
             if( result == null )
                 result = new LinkedHashMap<>()
-            result.put(path, scanDirectorySymlinks(path))
+            result.put(path, scan)
         }
         return result == null ? Collections.<Path, DirectorySymlinkScan>emptyMap() : result
+    }
+
+    private static DirectorySymlinkScan followLocalDirectories(DirectorySymlinkScan scan, Path workDir) {
+        if( scan == null || workDir == null || scan.targets.isEmpty() )
+            return scan
+
+        Path workDirReal = workDir
+        try {
+            workDirReal = workDir.toRealPath()
+        }
+        catch( Exception ignored ) {
+        }
+
+        final Set<Path> allTargets = new LinkedHashSet<>(scan.targets)
+        boolean uncertain = scan.uncertain
+        final Deque<Path> queue = new ArrayDeque<>(scan.targets)
+
+        while( !queue.isEmpty() ) {
+            final Path candidate = queue.poll()
+            if( candidate == null || (!candidate.startsWith(workDir) && !candidate.startsWith(workDirReal)) )
+                continue
+
+            if( Files.isDirectory(candidate) ) {
+                final DirectorySymlinkScan child = scanDirectorySymlinks(candidate)
+                if( child.uncertain )
+                    uncertain = true
+                for( Path nested : child.targets ) {
+                    if( allTargets.add(nested) )
+                        queue.add(nested)
+                }
+            }
+            else if( !Files.exists(candidate, LinkOption.NOFOLLOW_LINKS) && !Files.notExists(candidate, LinkOption.NOFOLLOW_LINKS) ) {
+                uncertain = true
+            }
+        }
+        return new DirectorySymlinkScan(allTargets, uncertain, scan.fileSizes, scan.unkeyedBytes)
     }
 
     private static DirectorySymlinkScan scanDirectorySymlinks(Path root) {
@@ -1828,11 +1895,8 @@ final class GcArtifactRegistry {
                     @Override
                     FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                         if( attrs != null && attrs.isSymbolicLink() ) {
-                            final Path target = symbolicLinkTarget(file)
-                            if( target == null )
+                            if( !collectSymlinkChain(file, targets) )
                                 uncertain[0] = true
-                            else
-                                targets.add(target)
                         }
                         else if( attrs != null && attrs.isRegularFile() ) {
                             final Object key = attrs.fileKey()
@@ -1947,6 +2011,29 @@ final class GcArtifactRegistry {
             current = current.parent
         }
         return null
+    }
+
+    private static boolean collectSymlinkChain(Path link, Set<Path> targets) {
+        final Set<Path> seen = new LinkedHashSet<>()
+        Path step = link
+        for( int hops = 0; hops < 32 && Files.isSymbolicLink(step); hops++ ) {
+            if( !seen.add(step) )
+                break
+            try {
+                step = normalize(Files.readSymbolicLink(step), step.parent)
+            }
+            catch( Exception ignored ) {
+                return false
+            }
+            if( step == null )
+                return false
+            targets.add(step)
+        }
+        final Path target = symbolicLinkTarget(link)
+        if( target == null )
+            return false
+        targets.add(target)
+        return true
     }
 
     private static Path symbolicLinkTarget(Path link) {
@@ -2212,15 +2299,27 @@ final class GcArtifactRegistry {
     }
 
     private boolean isHeld(Path path) {
-        if( !flowComplete && globalHeldArtifacts.contains(path) )
-            return true
-        if( deferredPublicationBackings.containsValue(path) )
-            return true
-        final Set<TaskRun> taskHolders = taskHoldsByArtifact.get(path)
-        if( taskHolders != null && !taskHolders.isEmpty() )
-            return true
-        final Set<TaskProcessor> processHolders = processHoldsByArtifact.get(path)
-        return processHolders != null && !processHolders.isEmpty()
+        for( Path backing : deferredPublicationBackings.values() ) {
+            if( backing != null && path.startsWith(backing) )
+                return true
+        }
+        final Path sessionWorkDir = sessionWorkDir()
+        Path held = path
+        while( held != null && !held.equals(sessionWorkDir) ) {
+            if( !flowComplete && globalHeldArtifacts.contains(held) )
+                return true
+            if( taskHoldsByArtifact.containsKey(held) || processHoldsByArtifact.containsKey(held) )
+                return true
+            if( !held.equals(path) ) {
+                final ArtifactState ancestor = artifactStates.get(held)
+                if( ancestor != null && (ancestor.unknownRetained || ancestor.workflowOutput
+                        || (flowComplete ? hasUnboundCompletionGuard(ancestor)
+                            : (!ancestor.demands.isEmpty() || !ancestor.completionGuards.isEmpty()))) )
+                    return true
+            }
+            held = held.parent
+        }
+        return false
     }
 
     private static DeletionResult deleteArtifact(ArtifactState state) {

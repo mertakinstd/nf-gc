@@ -387,6 +387,150 @@ process ENCLOSING_DIR_STAGE {
     """
 }
 
+process SYMLINKED_LOCAL_DIR_STAGE {
+    input:
+    path 'run_dir/source.txt'
+
+    output:
+    path 'final'
+
+    script:
+    """
+    echo note > run_dir/note.txt
+    ln -s run_dir final
+    """
+}
+
+process CHILD_IN_DIR_SOURCE {
+    input:
+    val item
+
+    output:
+    path 'd/x.txt', emit: child
+    path 'other.txt', emit: sibling
+
+    script:
+    """
+    mkdir d
+    echo child-payload-${item} > d/x.txt
+    echo sibling-payload-${item} > other.txt
+    """
+}
+
+process FAST_CHILD_READER {
+    input:
+    path child
+
+    output:
+    path 'fast.done'
+
+    script:
+    """
+    cat "$child" > fast.done
+    """
+}
+
+process SLOW_PARENT_DIR_RELAY {
+    input:
+    path dir
+
+    output:
+    path 'd/x.txt'
+
+    script:
+    """
+    sleep 2
+    cat "$dir/x.txt" > /dev/null
+    """
+}
+
+process SLOW_WHOLE_DIR_RELAY {
+    input:
+    path dir
+
+    output:
+    path "$dir", includeInputs: true
+
+    script:
+    """
+    sleep 2
+    test -f "$dir/x.txt"
+    """
+}
+
+process SLOW_PARENT_DIR_READER {
+    input:
+    path dir
+
+    output:
+    path 'slow.done'
+
+    script:
+    """
+    sleep 2
+    cat "$dir/x.txt" > slow.done
+    """
+}
+
+process LEGACY_VAL_STAGED_INPUT_RELAY {
+    input:
+    path 'in.txt'
+
+    output:
+    val(file("${task.workDir}/in.txt"))
+
+    script:
+    """
+    test -f in.txt
+    """
+}
+
+process LEGACY_VAL_STAGED_INPUT_ALIAS_RELAY {
+    input:
+    path 'in.txt'
+
+    output:
+    val(file("${task.workDir}/alias.txt"))
+
+    script:
+    """
+    ln -s in.txt alias.txt
+    """
+}
+
+process DIR_WITH_DANGLING_LOCAL_LINK {
+    input:
+    path 'in.txt'
+
+    output:
+    path 'outdir'
+
+    script:
+    """
+    cat in.txt > /dev/null
+    mkdir outdir
+    echo ok > outdir/data.txt
+    ln -s missing_local outdir/broken
+    """
+}
+
+process LEGACY_VAL_WORK_FILE_SOURCE {
+    input:
+    val item
+
+    output:
+    path 'd_path.txt', emit: unused_path
+    path 'd_val.txt', emit: unused_val
+    val(file("${task.workDir}/d_path.txt")), emit: ref_path
+    val(file("${task.workDir}/d_val.txt")), emit: ref_val
+
+    script:
+    """
+    echo path-payload-${item} > d_path.txt
+    echo val-payload-${item} > d_val.txt
+    """
+}
+
 process READ_LATE_BUNDLE {
     input:
     path bundle
@@ -509,5 +653,46 @@ workflow {
         GENERATED_SOURCE()
         ENCLOSING_DIR_STAGE(GENERATED_SOURCE.out)
         READ_LATE_BUNDLE(ENCLOSING_DIR_STAGE.out)
+    }
+    else if( params.scenario == 'symlinked_local_dir_staged_input' ) {
+        GENERATED_SOURCE()
+        SYMLINKED_LOCAL_DIR_STAGE(GENERATED_SOURCE.out)
+        READ_LATE_BUNDLE(SYMLINKED_LOCAL_DIR_STAGE.out)
+    }
+    else if( params.scenario == 'parent_dir_hold_reexport' ) {
+        CHILD_IN_DIR_SOURCE(Channel.of(1))
+        FAST_CHILD_READER(CHILD_IN_DIR_SOURCE.out.child)
+        SLOW_PARENT_DIR_RELAY(CHILD_IN_DIR_SOURCE.out.child.map { it.parent })
+        READ_LATE(SLOW_PARENT_DIR_RELAY.out)
+    }
+    else if( params.scenario == 'parent_dir_exact_reexport' ) {
+        CHILD_IN_DIR_SOURCE(Channel.of(1))
+        FAST_CHILD_READER(CHILD_IN_DIR_SOURCE.out.child)
+        SLOW_WHOLE_DIR_RELAY(CHILD_IN_DIR_SOURCE.out.child.map { it.parent })
+        SLOW_PARENT_DIR_READER(SLOW_WHOLE_DIR_RELAY.out)
+    }
+    else if( params.scenario == 'parent_dir_hold_plain' ) {
+        CHILD_IN_DIR_SOURCE(Channel.of(1))
+        FAST_CHILD_READER(CHILD_IN_DIR_SOURCE.out.child)
+        SLOW_PARENT_DIR_READER(CHILD_IN_DIR_SOURCE.out.child.map { it.parent })
+    }
+    else if( params.scenario == 'legacy_val_work_file_output' ) {
+        LEGACY_VAL_WORK_FILE_SOURCE(Channel.of(1))
+        READ_LATE(LEGACY_VAL_WORK_FILE_SOURCE.out.ref_path)
+        OPAQUE_ALIAS_CONSUMER(LEGACY_VAL_WORK_FILE_SOURCE.out.ref_val)
+    }
+    else if( params.scenario == 'legacy_val_staged_input' ) {
+        GENERATED_SOURCE()
+        LEGACY_VAL_STAGED_INPUT_RELAY(GENERATED_SOURCE.out)
+        READ_LATE(LEGACY_VAL_STAGED_INPUT_RELAY.out)
+    }
+    else if( params.scenario == 'legacy_val_staged_input_alias' ) {
+        GENERATED_SOURCE()
+        LEGACY_VAL_STAGED_INPUT_ALIAS_RELAY(GENERATED_SOURCE.out)
+        READ_LATE(LEGACY_VAL_STAGED_INPUT_ALIAS_RELAY.out)
+    }
+    else if( params.scenario == 'directory_dangling_local_symlink' ) {
+        GENERATED_SOURCE()
+        DIR_WITH_DANGLING_LOCAL_LINK(GENERATED_SOURCE.out)
     }
 }

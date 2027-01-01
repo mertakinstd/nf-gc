@@ -20,6 +20,7 @@ import nextflow.script.params.v2.ProcessTopic
 import nextflow.util.RecordMap
 import spock.lang.Specification
 import spock.lang.TempDir
+import spock.lang.Timeout
 
 class GcArtifactRegistryTest extends Specification {
 
@@ -796,14 +797,17 @@ class GcArtifactRegistryTest extends Specification {
         def packager = legacyProcess('PACKAGER')
         def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
         def registry = new GcArtifactRegistry(portGraph([(prodPort): [packager]]), null, GcMode.ARTIFACT)
-        def prodDir = Files.createDirectories(tempDir.resolve('unreadable-dir-prod'))
-        def packDir = Files.createDirectories(tempDir.resolve('unreadable-dir-pack'))
+        def prodDir = Files.createDirectories(tempDir.resolve("unreadable-dir-prod-${viaSymlink}"))
+        def packDir = Files.createDirectories(tempDir.resolve("unreadable-dir-pack-${viaSymlink}"))
         def source = Files.writeString(prodDir.resolve('source.txt'), 'payload')
-        def bundle = Files.createDirectories(packDir.resolve('bundle'))
-        def locked = Files.createDirectories(bundle.resolve('locked'))
+        def realDir = Files.createDirectories(packDir.resolve(viaSymlink ? 'run_dir' : 'bundle'))
+        def declaredOutput = viaSymlink
+            ? Files.createSymbolicLink(packDir.resolve('final'), Path.of('run_dir'))
+            : realDir
+        def locked = Files.createDirectories(realDir.resolve('locked'))
         Files.writeString(locked.resolve('hidden.txt'), 'secret')
         def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): source])
-        def packTask = successfulTask(packager, packDir, [bundle] as Set<Path>, ['source.txt': source])
+        def packTask = successfulTask(packager, packDir, [declaredOutput] as Set<Path>, ['source.txt': source])
         locked.toFile().setReadable(false, false)
         locked.toFile().setExecutable(false, false)
 
@@ -820,6 +824,46 @@ class GcArtifactRegistryTest extends Specification {
         cleanup:
         locked.toFile().setReadable(true, false)
         locked.toFile().setExecutable(true, false)
+
+        where:
+        viaSymlink << [false, true]
+    }
+
+    @Timeout(5)
+    def 'terminates and retains upstream source reached through cyclic local directory symlinks'() {
+        given:
+        def prodChan = new groovyx.gpars.dataflow.DataflowQueue()
+        def prodParam = fileOutParam(prodChan)
+        def producer = legacyProcess('PRODUCER', prodParam)
+        def packager = legacyProcess('PACKAGER')
+        def prodPort = new GcProcessGraph.OutputPort(producer, prodChan)
+        def registry = new GcArtifactRegistry(portGraph([(prodPort): [packager]]), null, GcMode.ARTIFACT)
+        def prodDir = Files.createDirectories(tempDir.resolve('cyclic-dir-prod'))
+        def packDir = Files.createDirectories(tempDir.resolve('cyclic-dir-pack'))
+        def source = Files.writeString(prodDir.resolve('source.txt'), 'payload')
+        def dirA = Files.createDirectories(packDir.resolve('a'))
+        def dirB = Files.createDirectories(packDir.resolve('b'))
+        Files.createSymbolicLink(dirA.resolve('to_b'), Path.of('../b'))
+        Files.createSymbolicLink(dirB.resolve('to_a'), Path.of('../a'))
+        Files.createSymbolicLink(dirB.resolve('staged.txt'), source)
+        def finalLink = Files.createSymbolicLink(packDir.resolve('final'), Path.of('a'))
+        def prodTask = legacyTask(producer, prodDir, outputs: [(prodParam): source])
+        def packTask = successfulTask(packager, packDir, [finalLink] as Set<Path>, ['staged.txt': source])
+
+        when:
+        registry.onTaskComplete(prodTask)
+        registry.onTaskPending(packTask)
+        registry.onTaskComplete(packTask)
+        def afterPortClosed = registry.onOutputClosed(prodPort)
+
+        then:
+        afterPortClosed.empty
+        Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+        cleanup:
+        Files.deleteIfExists(finalLink)
+        Files.deleteIfExists(dirA.resolve('to_b'))
+        Files.deleteIfExists(dirB.resolve('to_a'))
     }
 
     def 'reclaims upstream input and sibling output when a task produces a large directory (>4096 files)'() {

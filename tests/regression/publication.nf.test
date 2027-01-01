@@ -285,6 +285,77 @@ nextflow_pipeline {
         }
     }
 
+    test("retains a declared directory backing a published output reached through a symlink ancestor") {
+        when {
+            params {
+                scenario = 'symlink_ancestor_publish_tree'
+                publish_dir = "$launchDir/symlink-ancestor-published"
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SYMLINK_ANCESTOR_PUBLISH_TREE'
+            }
+            assert sourceComplete != null
+
+            def workDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4])
+            def realdir = workDir.resolve('realdir')
+            def payload = realdir.resolve('x.txt')
+            def independent = workDir.resolve('independent.txt')
+
+            assert java.nio.file.Files.exists(realdir, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert java.nio.file.Files.exists(payload, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert !events.any { it == "ARTIFACT_DELETED\tSYMLINK_ANCESTOR_PUBLISH_TREE\t${realdir}" }
+            assert !events.any { it == "ARTIFACT_DELETED\tSYMLINK_ANCESTOR_PUBLISH_TREE\t${payload}" }
+            assert events.any { it == "ARTIFACT_DELETED\tSYMLINK_ANCESTOR_PUBLISH_TREE\t${independent}" }
+            assert !java.nio.file.Files.exists(independent, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+            def published = path("$launchDir/symlink-ancestor-published/latest/x.txt")
+            assert java.nio.file.Files.exists(published)
+            assert published.text == 'payload\n'
+        }
+    }
+
+    test("retains a sibling output aliased through a symlinked local directory output") {
+        when {
+            params {
+                scenario = 'symlinked_local_dir_sibling_alias'
+                publish_dir = "$launchDir/symlinked-local-dir-sibling-alias"
+            }
+        }
+        then {
+            assert workflow.success
+            def events = path("$launchDir/nf-gc-events.tsv").readLines()
+            def sourceComplete = events.find { line ->
+                def f = line.split('\t', 5)
+                f.size() == 5 && f[0] == 'TASK_COMPLETE' && f[2] == 'SYMLINKED_LOCAL_DIR_SIBLING_ALIAS'
+            }
+            assert sourceComplete != null
+
+            def workDir = java.nio.file.Path.of(sourceComplete.split('\t', 5)[4])
+            def sibling = workDir.resolve('sibling.txt')
+            def bridge = workDir.resolve('bridge')
+            def independent = workDir.resolve('independent.txt')
+
+            assert java.nio.file.Files.exists(sibling, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert java.nio.file.Files.exists(bridge, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            assert !events.any { it == "ARTIFACT_DELETED\tSYMLINKED_LOCAL_DIR_SIBLING_ALIAS\t${sibling}" }
+            assert !events.any { it == "ARTIFACT_DELETED\tSYMLINKED_LOCAL_DIR_SIBLING_ALIAS\t${bridge}" }
+            assert events.any { it == "ARTIFACT_DELETED\tSYMLINKED_LOCAL_DIR_SIBLING_ALIAS\t${independent}" }
+            assert !java.nio.file.Files.exists(independent, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+            def published = path("$launchDir/symlinked-local-dir-sibling-alias/final/alias.txt")
+            assert java.nio.file.Files.exists(published)
+            assert published.text == 'sib\n'
+            def publishedChain = path("$launchDir/symlinked-local-dir-sibling-alias/final/chain.txt")
+            assert java.nio.file.Files.exists(publishedChain)
+            assert publishedChain.text == 'chain\n'
+        }
+    }
+
 
     test("retains an upstream backing artifact for a published symlink output") {
         when {
